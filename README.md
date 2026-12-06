@@ -1,8 +1,8 @@
 # VoXtream: Streaming Multilingual TTS with Dynamic Speaking-Rate Control
 
-- **VoXtream3**: [Demo](https://herimor.github.io/voxtream3) · Paper (coming soon) · [Model](https://huggingface.co/herimor/voxtream3) · [Prompts](https://huggingface.co/datasets/herimor/voxtream3-prompts)
-- **VoXtream2**: [Demo](https://herimor.github.io/voxtream2) · [Paper](https://arxiv.org/abs/2603.13518) · Models: [2](https://huggingface.co/herimor/voxtream2), [2.1](https://huggingface.co/herimor/voxtream2.1), [2.5](https://huggingface.co/herimor/voxtream2.5) · [Blog post on 2.5](https://herimor.github.io/voxtream2.5) · [Space](https://huggingface.co/spaces/herimor/voxtream2.5-q8)
-- **VoXtream**: [Demo](https://herimor.github.io/voxtream) · [Paper](https://arxiv.org/abs/2509.15969) · [Model](https://huggingface.co/herimor/voxtream) · [Space](https://huggingface.co/spaces/herimor/voxtream) · [Code](https://github.com/herimor/voxtream/tree/voxtream)
+- **VoXtream3**: [Demo](https://huggingface.co/spaces/herimor/voxtream3) · Paper (coming soon) · [Model](https://huggingface.co/herimor/voxtream3)
+- **VoXtream2**: [Demo](https://huggingface.co/spaces/herimor/voxtream2.5-q8) · [Paper](https://arxiv.org/abs/2603.13518) · Models: [2](https://huggingface.co/herimor/voxtream2), [2.1](https://huggingface.co/herimor/voxtream2.1), [2.5](https://huggingface.co/herimor/voxtream2.5) · [Blog post](https://herimor.github.io/voxtream2.5) · [Project page](https://herimor.github.io/voxtream2)
+- **VoXtream**: [Demo](https://huggingface.co/spaces/herimor/voxtream) · [Paper](https://arxiv.org/abs/2509.15969) · [Model](https://huggingface.co/herimor/voxtream) · [Project page](https://herimor.github.io/voxtream) · [Code](https://github.com/herimor/voxtream/tree/voxtream)
 
 VoXtream is a family of zero-shot, full-stream text-to-speech models. The latest model, VoXtream3, speaks 80 languages in the voice of a short prompt recorded in any language. It starts speaking from the first words of a text that is still being written. Its speaking rate can be changed while it speaks. It runs in real time on a single CPU core.
 
