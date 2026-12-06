@@ -1,6 +1,8 @@
 include README.md
-include voxtream/VERSION
 include requirements.txt
-recursive-include assets *.wav
+recursive-include assets *.flac
 recursive-include assets *.csv
+include assets/examples.json assets/default_texts.json
+recursive-include assets/language_detection *.npz
 recursive-include configs *.json
+recursive-include voxtream/utils/test *.lst

@@ -9,3 +9,5 @@ dist/
 gradio_cached_examples/
 wavlm-large/
 .codex
+/gguf/
+assets/prompt_cache/

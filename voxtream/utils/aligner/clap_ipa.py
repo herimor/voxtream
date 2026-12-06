@@ -280,8 +280,8 @@ class ClapIPA(nn.Module, BaseAligner):
 
         # Reused pinned staging buffer. Allocating (and first-touching) a fresh
         # multi-MB numpy array per batch exposes the process to direct memory
-        # compaction stalls on a busy, fragmented host - we measured isolated
-        # 25-50 s stalls on a single np.zeros((64, 80000)). Keeping one buffer
+        # compaction stalls on a busy, fragmented host, tens of seconds for a single
+        # np.zeros((64, 80000)). Keeping one buffer
         # around and growing it monotonically removes that exposure, and pinning
         # it makes the host-to-device copy ~3x faster.
         self._stage_t: torch.Tensor = torch.empty(0, dtype=torch.float32)

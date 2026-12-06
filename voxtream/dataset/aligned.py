@@ -39,6 +39,15 @@ their own, and a share of them is dropped on the fly: all of them for a few samp
 punctuation alone for a few phonemes, and both at the open end of a crop, where a
 streaming frontend would not know yet what follows the last word.
 
+Stores of several languages train one model (`ModelConfig.languages`). Every store is
+of one language: the `lang` of its entry in `datasets`, else the `lang` of its
+`meta.json`. A sample brings the token of its language, replaced by the unknown
+language in a share of the samples (`cfg_prob`), which is what the unconditional row of
+classifier-free guidance speaks under. The stores need not share a phoneme vocabulary:
+with `phoneme_vocab`, the vocabulary of the model, the tokens of a store built with
+another one are rewritten for it as they are read (`vocab_convert.TokenRemap`), so the
+English stores of five streams train next to the multilingual ones of seven.
+
 Sampling cannot fail. `_candidates` works out, per entry, every crop end that is certain
 to yield a complete sample - the end fits, a word border can open the window, a prompt
 border leaves enough content behind it, and a sentence end really holds its pause - and
@@ -48,6 +57,7 @@ neighbouring entry, and never raises halfway through a run. That check costs one
 the store and is cached beside it, keyed by the crop settings that decide the answer.
 """
 
+import errno
 import hashlib
 import json
 import multiprocessing as mp
@@ -55,7 +65,7 @@ import os
 import random
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -70,17 +80,21 @@ from voxtream.utils.dataset.phoneme_vocab import (
     ROOT_EOS,
     ROOT_PAD,
     ROOT_PROMPT,
+    PhonemeVocab,
 )
 from voxtream.utils.dataset.store import (
     WORD_TERMINAL_PUNCT,
     DatasetStore,
     MultiStore,
+    raise_file_limit,
     states_to_indices,
 )
+from voxtream.utils.dataset.vocab_convert import TokenRemap, same_vocab
 
 PUNCT_STREAM, EOW_STREAM = 3, 4
 _VALIDATION_SHARD = 20_000  # entries per validation task
 PROMPT_STATE = 2  # (shift 1, one phoneme): the pointer walks the prompt one per frame
+LANGUAGE_UNK = 0  # `voxtream.model.LANGUAGE_UNK`: the language of a sample, dropped
 
 
 @dataclass
@@ -147,6 +161,7 @@ def collate_fn(batch, phone_pad_token: int = ROOT_PAD) -> Dict[str, torch.Tensor
         audio_mask,
         prompt_lens,
         spk_templates,
+        languages,
     ) = zip(*batch, strict=False)
 
     phone_tokens = pad_sequence(
@@ -171,6 +186,7 @@ def collate_fn(batch, phone_pad_token: int = ROOT_PAD) -> Dict[str, torch.Tensor
         "spk_embeddings": (
             None if spk_templates[0] is None else stack(spk_templates, torch.float32)
         ),
+        "language_ids": None if languages[0] is None else stack(languages),
     }
 
 
@@ -226,7 +242,7 @@ class AlignedDataset(Dataset):
         self,
         base_dir: Path,
         model: dict,
-        datasets: Dict[str, str],
+        datasets: Dict[str, Union[str, Dict[str, str]]],
         audio_delay_frames: int,
         pad_len: int,
         dtype: str,
@@ -236,13 +252,41 @@ class AlignedDataset(Dataset):
         prompt_loss: bool = True,
         load_mimi: bool = True,
         validation_jobs: int = 16,
+        phoneme_vocab: Optional[str] = None,
     ) -> None:
-        self.store = MultiStore(
-            [
-                DatasetStore(Path(base_dir) / path, load_mimi=load_mimi)
-                for path in datasets.values()
-            ]
-        )
+        """
+        Args:
+            datasets: the stores by a name of their own: a path under `base_dir` (or an
+                absolute one), or `{path: ..., lang: ...}` for a store whose
+                `meta.json` does not name its language
+            phoneme_vocab: `phoneme_vocab.json` of the model, under `base_dir` or
+                absolute; a store built with another vocabulary is rewritten for it.
+                None takes the tokens of every store as they are.
+        """
+        entries = [
+            {"path": entry} if isinstance(entry, str) else dict(entry)
+            for entry in datasets.values()
+        ]
+        # 13 mapped files a store: hundreds of stores are over the 1,024 open files
+        # a shell allows by default
+        limit = raise_file_limit()
+        try:
+            self.store = MultiStore(
+                [
+                    DatasetStore(Path(base_dir) / entry["path"], load_mimi=load_mimi)
+                    for entry in entries
+                ]
+            )
+        except OSError as error:
+            if error.errno != errno.EMFILE:
+                raise
+            raise RuntimeError(
+                f"{len(entries)} stores need about {13 * len(entries) + 64} open "
+                f"files and this process may have {limit}; raise the limit "
+                "(`ulimit -n`) and run again"
+            ) from error
+        self.remaps = self._token_remaps(base_dir, phoneme_vocab, model)
+        self.languages = self._store_languages(entries, model.get("languages"))
         audio_vocab_size = model["audio_vocab_size"]
         audio_pad_size = model["audio_pad_size"]
         num_codebooks = model["num_codebooks"]
@@ -372,8 +416,13 @@ class AlignedDataset(Dataset):
                 f"(cached afterwards as .crop_index_{key}.npy)",
                 flush=True,
             )
-            with mp.get_context("fork").Pool(min(jobs, len(spans))) as pool:
-                for lo, part in pool.imap_unordered(_validate_shard, spans):
+            jobs = min(jobs, len(spans))
+            if jobs > 1:
+                with mp.get_context("fork").Pool(jobs) as pool:
+                    for lo, part in pool.imap_unordered(_validate_shard, spans):
+                        whole[lo : lo + len(part)] = part
+            else:  # one worker: no process to fork
+                for lo, part in map(_validate_shard, spans):
                     whole[lo : lo + len(part)] = part
             _VALIDATE = None
             for n in missing:
@@ -640,7 +689,10 @@ class AlignedDataset(Dataset):
         # phonemes the content frames point at
         p0 = int(first[content_start])
         p1 = int(last[end - 1])
+        remap = self.remaps[str(store.root)]
         tokens = np.asarray(store.phone_tokens[i][p0 : p1 + 1], dtype=np.int64)
+        if remap is not None:
+            tokens = remap(tokens)
 
         content_first = first[content_start:end] - p0
         content_n = last[content_start:end] - first[content_start:end] + 1
@@ -654,7 +706,7 @@ class AlignedDataset(Dataset):
             # shown the step off it reads the end of the text as one of those pauses
             # and starts a sentence the text never asked for.
             extra = np.array([[ROOT_EOS]], dtype=np.int64)
-            tokens = np.concatenate([tokens, _specials(extra)])
+            tokens = np.concatenate([tokens, _specials(extra, tokens.shape[1])])
             content_first[-eos_hold:] = (p1 - p0) + 1
             content_n[-eos_hold:] = 1
             open_end_from = None
@@ -663,14 +715,16 @@ class AlignedDataset(Dataset):
             all_tokens = np.asarray(store.phone_tokens[i], dtype=np.int64)
             n_extra = random.choice(cfg.extra_phonemes)
             tail = np.arange(p1 + 1, p1 + 1 + n_extra) % len(all_tokens)
-            tokens = np.concatenate([tokens, all_tokens[tail]])
+            extra = all_tokens[tail]
+            tokens = np.concatenate([tokens, extra if remap is None else remap(extra)])
             open_end_from = max(0, int(phone_start[w_end]) - p0)
 
         self._drop_labels(tokens, open_end_from)
 
         # the sequence: [BOS] [PROMPT] x prompt_len, then the phonemes of the content
         head = _specials(
-            np.array([[ROOT_BOS]] + [[ROOT_PROMPT]] * prompt_len, dtype=np.int64)
+            np.array([[ROOT_BOS]] + [[ROOT_PROMPT]] * prompt_len, dtype=np.int64),
+            tokens.shape[1],
         )
         phone_tokens = np.concatenate([head, tokens]).astype(np.uint8)
         offset = prompt_len + 1
@@ -726,6 +780,10 @@ class AlignedDataset(Dataset):
         if random.random() < self.cfg_prob:
             spk_template = np.zeros_like(spk_template)
 
+        language = self.languages[str(store.root)]
+        if language is not None and random.random() < self.cfg_prob:
+            language = LANGUAGE_UNK
+
         return (
             phone_tokens,
             emb_index,
@@ -737,7 +795,65 @@ class AlignedDataset(Dataset):
             audio_mask,
             prompt_len,
             spk_template,
+            language,
         )
+
+    # -- vocabulary and language of a store -----------------------------------
+
+    def _token_remaps(
+        self, base_dir: Path, phoneme_vocab: Optional[str], model: dict
+    ) -> Dict[str, Optional[TokenRemap]]:
+        """Per store root, what rewrites its tokens for the model; None: nothing."""
+        stores = self.store.stores
+        if phoneme_vocab is None:
+            streams = {s.meta.get("phone_streams", NUM_STREAMS) for s in stores}
+            if len(streams) > 1:
+                raise ValueError(
+                    f"the stores have {sorted(streams)} phoneme streams; name the "
+                    "vocabulary of the model in dataset.phoneme_vocab, and the others "
+                    "are rewritten for it"
+                )
+            return {str(s.root): None for s in stores}
+
+        target = PhonemeVocab.load(Path(base_dir) / phoneme_vocab)
+        if "phone_root_vocab_size" in model:
+            # a vocabulary that is not the model's would quietly embed the wrong rows
+            sizes = [model["phone_root_vocab_size"], *model["phone_attr_vocab_sizes"]]
+            if sizes != list(target.vocab_sizes):
+                raise ValueError(
+                    f"{phoneme_vocab} has the sizes {list(target.vocab_sizes)}, the "
+                    f"model config {sizes}"
+                )
+        remaps: Dict[str, Optional[TokenRemap]] = {}
+        for store in stores:
+            source = PhonemeVocab.load(store.root / "phoneme_vocab.json")
+            remap = None if same_vocab(source, target) else TokenRemap(source, target)
+            if remap is not None and remap.unknown:
+                raise ValueError(
+                    f"{phoneme_vocab} lacks the roots {' '.join(remap.unknown)} of "
+                    f"{store.root}"
+                )
+            remaps[str(store.root)] = remap
+        return remaps
+
+    def _store_languages(
+        self, entries: list, languages: Optional[list]
+    ) -> Dict[str, Optional[int]]:
+        """Per store root, the language token of its samples; None without languages."""
+        stores = self.store.stores
+        if not languages:
+            return {str(s.root): None for s in stores}
+        tokens: Dict[str, Optional[int]] = {}
+        for entry, store in zip(entries, stores, strict=True):
+            lang = entry.get("lang") or store.meta.get("lang")
+            if lang not in languages:
+                raise ValueError(
+                    f"{store.root} is of the language {lang!r}, which is not among "
+                    "the languages of the model config; give `lang` with its path "
+                    "in dataset.datasets or add it to model.languages"
+                )
+            tokens[str(store.root)] = languages.index(lang) + 1
+        return tokens
 
     # -- audio --------------------------------------------------------------
 
@@ -784,8 +900,8 @@ class AlignedDataset(Dataset):
         return padded
 
 
-def _specials(roots: np.ndarray) -> np.ndarray:
-    """Turn a column of root tokens into full five-stream tokens, PAD elsewhere."""
-    out = np.zeros((len(roots), NUM_STREAMS), dtype=np.int64)
+def _specials(roots: np.ndarray, num_streams: int = NUM_STREAMS) -> np.ndarray:
+    """Turn a column of root tokens into tokens of every stream, PAD elsewhere."""
+    out = np.zeros((len(roots), num_streams), dtype=np.int64)
     out[:, 0] = roots[:, 0]
     return out

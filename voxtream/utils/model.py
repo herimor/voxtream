@@ -124,6 +124,16 @@ def sample_acoustic_token(
     temperature: float,
     cfg_ac_gamma: float = None,
 ) -> torch.Tensor:
+    """
+    Acoustic token from its logits: the most likely token (greedy decoding).
+
+    Args:
+        logits: (batch_size, vocab_size), the conditional and the unconditional row
+            with `cfg_ac_gamma`
+
+    Returns:
+        (batch_size', 1) tokens, batch_size' is 1 with CFG
+    """
     # CFG
     if cfg_ac_gamma is not None:
         assert logits.size(0) == 2, "CFG requires batch size of 2 (cond + uncond)"
@@ -321,7 +331,7 @@ def remove_punctuation(
 
     # 3) Scatter kept rows into compacted positions
     #    We scatter-add the source masked by keep_mask to avoid overwriting problems.
-    out = data.new_zeros(B, S, D)  # zeros for now
+    out = data.new_zeros(B, S, D)  # filled by the scatter below
     src = data * keep_mask.unsqueeze(-1)  # zero out removed rows
     out.scatter_add_(
         dim=1, index=pos.unsqueeze(-1).expand(-1, -1, D), src=src

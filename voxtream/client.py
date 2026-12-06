@@ -2,7 +2,7 @@
 Client of `voxtream-server`: streams a text word by word and plays the audio as it
 arrives, or writes it to `--output`.
 
-    python voxtream/client.py --prompt-audio assets/audio/english_male.wav
+    python voxtream/client.py --prompt-audio assets/audio/english_male.flac
 """
 
 import argparse
@@ -22,6 +22,8 @@ async def main(args: argparse.Namespace) -> None:
                     # a path on the server, or use prompt_audio_b64
                     "prompt_audio_path": args.prompt_audio,
                     "full_stream": True,
+                    # None: English
+                    "language": args.language,
                 }
             )
         )
@@ -82,10 +84,16 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--uri", default="ws://localhost:7860/voxtream")
     parser.add_argument(
         "--prompt-audio",
-        default="assets/audio/english_male.wav",
+        default="assets/audio/english_male.flac",
         help="Prompt audio, a path on the server",
     )
     parser.add_argument("--text", default="Streaming synthesis starts right away")
+    parser.add_argument(
+        "--language",
+        default=None,
+        help="Language of the text for a multilingual model (de, cmn, ...); English "
+        "if not given",
+    )
     parser.add_argument(
         "--output", default=None, help="Write the audio to this file instead of playing"
     )

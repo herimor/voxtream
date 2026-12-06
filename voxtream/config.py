@@ -90,6 +90,7 @@ class SpeechGeneratorConfig:
 
     # -- sampling -------------------------------------------------------------------------
     temperature: float
+    # top-k of the semantic token
     topk: int
     top_p: float
     # Classifier-free guidance of the semantic token (None: no guidance), of the
@@ -116,9 +117,15 @@ class SpeechGeneratorConfig:
     # phoneme is what a pause before the next sentence looks like, and the model opens
     # a sentence the text never asked for, which this then clips mid-word. For a flat
     # vocabulary the rule applies from the second-to-last phoneme, as it was released.
+    #
+    # The rule waits until this many frames have passed since the first frame with
+    # sound. The model spends the opening silence on the first phoneme, which in a text
+    # of one phoneme ("А?") is also the last: counted from the start, the hold ran out in
+    # that silence and the utterance ended unsaid.
     final_phone_hold_frames: int
-    # Silent frames tolerated at the start before the draw is abandoned and taken again.
-    # 0 turns the retry off and streams the first draw whatever it does.
+    # Silent frames tolerated at the start before the draw is abandoned and taken again;
+    # a draw that ends silent before that is taken again too. 0 turns the retry off and
+    # streams the first draw whatever it does.
     #
     # The model occasionally parks the pointer on the opening phoneme and renders
     # silence. It is a sampling failure rather than anything the data teaches - a crop
@@ -144,7 +151,7 @@ class SpeechGeneratorConfig:
     # clears it and sometimes not, since the tail it keeps carries the silence into the
     # new context; a context of the prompt alone is the state generation starts from,
     # which speaks. Only one restart per stall position, so a spot the model cannot speak
-    # is crawled past as before rather than looped on.
+    # is crawled past by the kicks rather than looped on.
     stall_kicks: int
 
     # -- temporal transformer context ------------------------------------------------------

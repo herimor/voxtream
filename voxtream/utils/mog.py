@@ -17,6 +17,36 @@ import torch.nn as nn
 import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 
+# Weights of a q8_0 block share one scale, as in GGML: int8 values times an fp16 scale.
+Q8_BLOCK = 32
+# the lookup tables of the MoG head that `MoGHead.use_q8_tables` stores in q8_0
+MOG_Q8_TABLES = ("proj_mus", "low_mat")
+
+
+def q8_0_quantize(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """q8_0 of the last dimension of `x`, as GGML quantizes it.
+
+    Args:
+        x: (..., n), n a multiple of `Q8_BLOCK`
+
+    Returns:
+        (..., n // Q8_BLOCK, Q8_BLOCK) int8 values and (..., n // Q8_BLOCK, 1) fp16
+        scales
+    """
+    assert x.size(-1) % Q8_BLOCK == 0, f"{x.size(-1)} is not a multiple of {Q8_BLOCK}"
+    blocks = x.float().unflatten(-1, (-1, Q8_BLOCK))
+    scale = blocks.abs().amax(-1, keepdim=True) / 127
+    inv = torch.where(scale > 0, 1 / scale, torch.zeros_like(scale))
+    values = (blocks * inv).round().clamp(-127, 127).to(torch.int8)
+    return values, scale.to(torch.float16)
+
+
+def q8_0_dequantize(
+    values: torch.Tensor, scale: torch.Tensor, dtype: torch.dtype = torch.float32
+) -> torch.Tensor:
+    """The (..., n) tensor of `q8_0_quantize`."""
+    return (values.to(dtype) * scale.to(dtype)).flatten(-2)
+
 
 class RMSNorm(nn.Module):
     def __init__(self, dim: int, eps: float = 1e-6):
@@ -86,6 +116,29 @@ class MoGHead(nn.Module):
         self.low_mat = nn.Parameter(
             torch.randn(num_components, latent_dim, low_rank) * low_rank**-0.5
         )
+        self.q8_tables = False
+
+    def use_q8_tables(self) -> None:
+        """Hold `proj_mus` and `low_mat` in q8_0 (`<name>_q8` int8 values and
+        `<name>_q8_scale` scales, buffers to load) in place of their weights.
+
+        Sampling reads the rows of one component of each, which are dequantized as
+        they are read; the table takes a quarter of its float32 memory. For the
+        generator only: the likelihood of the mixture needs the float weights.
+        """
+        hidden_dim = self.proj_mus.in_features
+        shapes = {
+            "proj_mus": (self.num_components, self.low_rank, hidden_dim),
+            "low_mat": (self.num_components, self.latent_dim, self.low_rank),
+        }
+        del self.proj_mus, self.low_mat
+        for name, shape in shapes.items():
+            blocks = (*shape[:-1], shape[-1] // Q8_BLOCK)
+            self.register_buffer(
+                f"{name}_q8", torch.zeros(*blocks, Q8_BLOCK, dtype=torch.int8)
+            )
+            self.register_buffer(f"{name}_q8_scale", torch.zeros(*blocks, 1))
+        self.q8_tables = True
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Head features: (..., hidden_dim)."""
@@ -102,9 +155,18 @@ class MoGHead(nn.Module):
         log_std: torch.Tensor,
     ) -> torch.Tensor:
         """Mean of component `idx` for features `h`: (N, latent_dim)."""
-        proj_mus = self.proj_mus.weight.view(self.num_components, self.low_rank, -1)
-        mus = (proj_mus[idx] @ h.unsqueeze(-1)).squeeze(-1)  # coordinates of `idx` only
-        mean = (self.low_mat[idx].to(mus.dtype) @ mus.unsqueeze(-1)).squeeze(-1)
+        if self.q8_tables:
+            proj_mus = q8_0_dequantize(
+                self.proj_mus_q8[idx], self.proj_mus_q8_scale[idx], h.dtype
+            )
+            low_mat = q8_0_dequantize(
+                self.low_mat_q8[idx], self.low_mat_q8_scale[idx], h.dtype
+            )
+        else:
+            proj_mus = self.proj_mus.weight.view(self.num_components, self.low_rank, -1)
+            proj_mus, low_mat = proj_mus[idx], self.low_mat[idx]
+        mus = (proj_mus @ h.unsqueeze(-1)).squeeze(-1)  # coordinates of `idx` only
+        mean = (low_mat.to(mus.dtype) @ mus.unsqueeze(-1)).squeeze(-1)
         return torch.exp(log_std) * mean + mu_res
 
     def _component_log_prob(

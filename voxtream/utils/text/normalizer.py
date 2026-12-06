@@ -48,8 +48,7 @@ _abbreviations = [
 # Everything else is folded onto it, expanded, or stripped.
 
 # Single-character folds: applied in one pass via str.translate, so they are
-# order-independent (unlike the old single |-joined regex, where " ." could
-# fire before "...").
+# order-independent.
 _char_map = str.maketrans(
     {
         # CJK / fullwidth / Arabic sentence punctuation -> ASCII
@@ -91,8 +90,7 @@ _char_map = str.maketrans(
     }
 )
 
-# Symbols removed entirely (silent in speech). Single consolidated pass,
-# subsuming the old punct_removal list and remove_aux_symbols().
+# Symbols removed entirely (silent in speech), in a single pass.
 _remove_re = re.compile(r'["“”„«»《》⟨⟩()\[\]{}<>*#•†‡‖§·・`¡¿|~]')
 
 # A clock time, "4" or "3:30"

@@ -8,7 +8,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from voxtream.utils.mog import MoGHead, RVQCodebooks, residual_quantize
+from voxtream.utils.mog import (
+    MoGHead,
+    RVQCodebooks,
+    q8_0_dequantize,
+    q8_0_quantize,
+    residual_quantize,
+)
 
 
 def test_residual_quantize_recovers_codes():
@@ -431,7 +437,11 @@ def test_generation_with_unquantized_codebooks():
     # frame by frame: the prompt reads the embeddings of all its codebooks, a frame of
     # the generator's own the projection for the unquantized ones
     config = SimpleNamespace(
-        temperature=0.9, top_p=0.9, topk=5, cfg_ac_gamma=2.0, mog_cfg_gamma=1.5
+        temperature=0.9,
+        top_p=0.9,
+        topk=5,
+        cfg_ac_gamma=2.0,
+        mog_cfg_gamma=1.5,
     )
     g = torch.Generator().manual_seed(1)
     phone_emb = torch.randn(2, 8, 32, generator=g)
@@ -524,3 +534,58 @@ def test_latent_projection_in_a_file_of_its_own(tmp_path):
     save_file(weights, str(tmp_path / "bare.safetensors"))
     with pytest.raises(ValueError, match="mog_input_codebooks"):
         load_mog_input_proj(str(tmp_path / "bare.safetensors"))
+
+
+def test_q8_0_round_trip():
+    torch.manual_seed(0)
+    x = torch.randn(3, 5, 64)
+    x[0, 0, :32] = 0  # a block of zeros keeps a zero scale
+    values, scale = q8_0_quantize(x)
+    assert values.dtype == torch.int8 and values.shape == (3, 5, 2, 32)
+    assert scale.dtype == torch.float16 and scale.shape == (3, 5, 2, 1)
+    assert values.abs().amax(-1).max() == 127
+    out = q8_0_dequantize(values, scale)
+    assert out.shape == x.shape
+    assert torch.equal(out[0, 0, :32], torch.zeros(32))
+    # half a step of the block at most (the step: its largest value over 127), and
+    # the rounding of the scale to fp16 on 127 steps (127 * 2^-11 of a step)
+    step = x.unflatten(-1, (-1, 32)).abs().amax(-1, keepdim=True) / 127
+    assert ((out - x).unflatten(-1, (-1, 32)).abs() <= step * 0.57).all()
+
+
+def test_mog_head_q8_tables_sample():
+    """The q8_0 tables give the mean of the same component, within their rounding."""
+    torch.manual_seed(0)
+    head = MoGHead(
+        hidden_dim=64,
+        latent_dim=16,
+        num_components=8,
+        low_rank=32,
+        num_layers=1,
+        intermediate_dim=64,
+    ).eval()
+    proj_mus = head.proj_mus.weight.detach().unflatten(0, (8, 32))
+    tables = {"proj_mus": proj_mus, "low_mat": head.low_mat.detach()}
+    state = {k: v for k, v in head.state_dict().items()}
+    del state["proj_mus.weight"], state["low_mat"]
+    for name, weight in tables.items():
+        state[f"{name}_q8"], state[f"{name}_q8_scale"] = q8_0_quantize(weight)
+
+    quantized = MoGHead(
+        hidden_dim=64,
+        latent_dim=16,
+        num_components=8,
+        low_rank=32,
+        num_layers=1,
+        intermediate_dim=64,
+    ).eval()
+    quantized.use_q8_tables()
+    assert not {"low_mat", "proj_mus.weight"} & set(dict(quantized.named_parameters()))
+    quantized.load_state_dict(state, strict=True)
+
+    x = torch.randn(6, 64)
+    ref, out = head.sample(x), quantized.sample(x)
+    assert ((ref - out).norm() / ref.norm()) < 2e-2
+    # with classifier-free guidance too
+    ref = head.sample(x[:2], cfg_gamma=1.5)
+    assert ((ref - quantized.sample(x[:2], cfg_gamma=1.5)).norm() / ref.norm()) < 2e-2

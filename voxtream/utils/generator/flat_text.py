@@ -264,8 +264,9 @@ def update_indices_and_tokens(
     Update phone embedding indices, audio tokens, and EOS logic.
 
     The pointer is stepped on the model's behalf after `final_phone_hold_frames` repeats
-    of a state from the second-to-last phoneme on, and generation ends once it reaches
-    `sil`. `max_phone_idx` is accepted for the signature of the factored frontend.
+    of a state from the second-to-last phoneme on, once the utterance has sounded for as
+    many frames, and generation ends once it reaches `sil`. `max_phone_idx` is accepted
+    for the signature of the factored frontend.
     """
     pred_shift_int = int(pred_shift.item())
     shift, num_tokens = ctx.phoneme_index_map[str(pred_shift_int)]
@@ -273,9 +274,11 @@ def update_indices_and_tokens(
     start = frame_state.phone_emb_max_idx + shift
     state = (start, start + num_tokens)
     if state in frame_state.state_counter:
+        hold = ctx.config.final_phone_hold_frames
         if (
             start >= phone_seq_len - 2
-            and frame_state.state_counter[state] == ctx.config.final_phone_hold_frames
+            and frame_state.state_counter[state] >= hold
+            and frame_state.spoken_for(idx, hold)
         ):
             start += 1
             state = (start, start + num_tokens)
@@ -315,5 +318,6 @@ def update_indices_and_tokens(
             phone_emb_max_idx=phone_emb_max_idx,
             eos_idx=eos_idx,
             state_counter=frame_state.state_counter,
+            speech_onset_idx=frame_state.speech_onset_idx,
         ),
     )

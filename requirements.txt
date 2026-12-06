@@ -31,12 +31,30 @@ jiwer==4.0.0
 openai-whisper==20250625
 silero-vad==6.2.0
 pyloudnorm==0.2.0
+ruaccent==1.5.8.3
+# the text front ends of the languages other than English (voxtream/utils/text/g2p_frontends.py)
+espeakng-loader>=0.2.4
+pypinyin>=0.54
+jieba>=0.42
+pyopenjtalk-plus>=0.4.1
+ToJyutping>=3.2
+pycantonese>=3.4
+pythainlp>=5.0
+renikud-onnx>=0.1.1
+epitran>=1.25
+# catt-tashkeel with onnxruntime in place of onnxruntime-gpu (import catt_tashkeel)
+catt-tashkeel-cpu==1.0.2
 numpy>=2.2
 scipy>=1.17
 pandas>=2.3
 pyarrow>=23.0
 numba>=0.65
 threadpoolctl>=3.6
+onnxruntime>=1.20
 tqdm>=4.67
 llama-cpp-python>=0.3.16
 gguf>=0.17
+funasr==1.4.27
+zhconv==1.4.3
+zhon==2.1.1
+speechbrain==1.1.2

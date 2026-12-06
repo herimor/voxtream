@@ -9,6 +9,7 @@ from tqdm.auto import tqdm
 
 from voxtream.config import SpeechGeneratorConfig
 from voxtream.generator import SpeechGenerator
+from voxtream.resources import find_file
 from voxtream.utils.generator import existing_file, set_seed, text_generator
 
 
@@ -59,7 +60,7 @@ def main():
     for idx, row in tqdm(meta.iterrows(), total=len(meta)):
         audio_frames = []
         speech_stream = speech_generator.generate_stream(
-            prompt_audio_path=Path(row.prompt_audio),
+            prompt_audio_path=find_file(row.prompt_audio),
             text=text_generator(row.text) if args.full_stream else row.text,
         )
 

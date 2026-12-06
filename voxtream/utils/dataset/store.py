@@ -41,6 +41,7 @@ each store valid as they were written.
 """
 
 import json
+import resource
 from bisect import bisect_right
 from pathlib import Path
 from typing import List, Literal, Optional, Sequence, Tuple, overload
@@ -104,6 +105,26 @@ def build_offsets(lengths: Sequence[int]) -> np.ndarray:
     offsets = np.zeros(len(lengths) + 1, dtype=np.int64)
     np.cumsum(np.asarray(lengths, dtype=np.int64), out=offsets[1:])
     return offsets
+
+
+def raise_file_limit() -> int:
+    """
+    As many open files as the system lets this process have; returns the limit.
+
+    Every array of a store is a mapped file that stays open - 13 for a store, and two
+    for a part a store is built from - and a shell allows 1,024 by default: 78 stores
+    of a training run, or the 512 shards of one language. Processes forked later (the
+    workers of a dataloader or of a pool) have the limit of the one that raised it.
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    unlimited = resource.RLIM_INFINITY
+    target = max(soft, 1 << 16) if hard == unlimited else hard
+    if soft != unlimited and soft < target:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        except (ValueError, OSError):
+            pass  # the limit stays; opening the files says so if it is too low
+    return resource.getrlimit(resource.RLIMIT_NOFILE)[0]
 
 
 class DatasetStore:

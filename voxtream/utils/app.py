@@ -23,6 +23,8 @@ CUSTOM_CSS = """
 /* stack labels tighter and even heights */
 #cols .wrap > .form {gap: 10px}
 #left-col, #right-col {gap: 14px}
+/* the male and female voices on one row */
+#voice-gender .wrap {flex-wrap: nowrap}
 /* make submit centered + bigger */
 #submit {width: 260px; margin: 10px auto 0 auto;}
 /* make clear align left and look secondary */
@@ -1121,7 +1123,9 @@ class PromptCache:
     settings of the encoding rather than by its path or bytes: gradio decodes every
     prompt and writes it out again under a temporary name, which keeps the samples of
     a 16-bit PCM file and nothing else. The key is in the file name next to the stem,
-    so another prompt of the same name, or other settings, is another entry.
+    so another prompt of the same name, or other settings, is another entry. `name`
+    replaces the stem in the file name, for prompts whose stems say little
+    (`en/male.flac`).
     """
 
     def __init__(self, directory: str | Path, config: SpeechGeneratorConfig):
@@ -1166,14 +1170,18 @@ class PromptCache:
         digest.update(np.ascontiguousarray(samples).tobytes())
         return digest.hexdigest()[:16]
 
-    def path(self, prompt_audio_path: str | Path, key: str) -> Path:
-        return self.directory / f"{Path(prompt_audio_path).stem}.{key}.npz"
+    def path(
+        self, prompt_audio_path: str | Path, key: str, name: str | None = None
+    ) -> Path:
+        return self.directory / f"{name or Path(prompt_audio_path).stem}.{key}.npz"
 
     def load(
-        self, prompt_audio_path: str | Path, **settings
+        self, prompt_audio_path: str | Path, name: str | None = None, **settings
     ) -> tuple[np.ndarray, np.ndarray] | None:
         """The entry of the prompt under these settings, None without one."""
-        path = self.path(prompt_audio_path, self.key(prompt_audio_path, **settings))
+        path = self.path(
+            prompt_audio_path, self.key(prompt_audio_path, **settings), name
+        )
         if not path.is_file():
             return None
         try:
@@ -1187,11 +1195,14 @@ class PromptCache:
         prompt_audio_path: str | Path,
         audio_tokens: Any,
         spk_embedding: Any,
+        name: str | None = None,
         **settings,
     ) -> Path:
         """Write the entry of the prompt (tensors or arrays) and return its path."""
         self.directory.mkdir(parents=True, exist_ok=True)
-        path = self.path(prompt_audio_path, self.key(prompt_audio_path, **settings))
+        path = self.path(
+            prompt_audio_path, self.key(prompt_audio_path, **settings), name
+        )
         tmp = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp.npz")
         np.savez(
             tmp,
@@ -1200,6 +1211,119 @@ class PromptCache:
         )
         tmp.replace(path)
         return path
+
+
+GENDERS = ("male", "female")
+
+
+@dataclass(frozen=True)
+class BuiltinVoice:
+    """A prompt of the voices dataset: `<language>/<gender>.flac` and its row."""
+
+    path: Path
+    language: str
+    gender: str
+    text: str = ""
+
+    @property
+    def name(self) -> str:
+        """The voice's name in the prompt cache."""
+        return f"{self.language}_{self.gender}"
+
+
+class BuiltinVoices:
+    """
+    The voices the page offers without an upload: a male and a female prompt per
+    language, from the dataset of prompts (`herimor/voxtream3-prompts`). Its
+    `metadata.jsonl` has a row per prompt with `file_name`, `language` and `gender`.
+    The page hands a voice's own file to the generator, so the prompt cache knows it
+    by its samples whatever gradio does with the preview.
+    """
+
+    def __init__(self, voices: list[BuiltinVoice] = ()):
+        self._voices = {(voice.language, voice.gender): voice for voice in voices}
+
+    @classmethod
+    def from_directory(
+        cls, directory: str | Path, languages: Any = None
+    ) -> "BuiltinVoices":
+        """The voices of a local copy of the dataset; of `languages` alone if given."""
+        directory = Path(directory)
+        voices = []
+        with open(directory / "metadata.jsonl", encoding="utf8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                language, gender = row["language"], row["gender"]
+                path = directory / row["file_name"]
+                if languages is not None and language not in languages:
+                    continue
+                if gender not in GENDERS or not path.is_file():
+                    continue
+                voices.append(
+                    BuiltinVoice(path, language, gender, row.get("text", "") or "")
+                )
+        return cls(voices)
+
+    @classmethod
+    def load(cls, source: str, languages: Any = None) -> "BuiltinVoices":
+        """
+        `source` is a local directory or the id of a dataset on the HuggingFace Hub,
+        which is downloaded (or taken from the hub's cache).
+        """
+        if Path(source).is_dir():
+            return cls.from_directory(source, languages)
+        from huggingface_hub import snapshot_download
+
+        directory = snapshot_download(
+            repo_id=source,
+            repo_type="dataset",
+            allow_patterns=["metadata.jsonl", "*.flac", "*.wav"],
+        )
+        return cls.from_directory(directory, languages)
+
+    def __len__(self) -> int:
+        return len(self._voices)
+
+    def __iter__(self):
+        return iter(self._voices.values())
+
+    def languages(self) -> list[str]:
+        return sorted({language for language, _ in self._voices})
+
+    def genders(self, language: str) -> list[str]:
+        return [gender for gender in GENDERS if (language, gender) in self._voices]
+
+    def get(self, language: str | None, gender: str | None) -> BuiltinVoice | None:
+        """The voice of the language and gender, or the other gender of the language
+        when it has only one; None for a language without voices."""
+        voice = self._voices.get((language, gender))
+        if voice is None:
+            for other in self.genders(language):
+                return self._voices[(language, other)]
+        return voice
+
+
+def load_default_texts(
+    path: str | Path | None, languages: Any = None
+) -> dict[str, str]:
+    """
+    The sentence the text box is filled with for each language, from `path`
+    (`{"languages": {"<code>": "<sentence>"}}`) where it exists; of `languages` alone
+    if given. A language without one takes the English sentence on the page.
+    """
+    texts: dict[str, str] = {}
+    if path is not None and Path(path).is_file():
+        with open(path, encoding="utf8") as f:
+            texts = {
+                code: text
+                for code, text in json.load(f).get("languages", {}).items()
+                if text and text.strip()
+            }
+    if languages:
+        texts = {code: text for code, text in texts.items() if code in languages}
+    return texts
 
 
 def _to_numpy(value: Any) -> np.ndarray:

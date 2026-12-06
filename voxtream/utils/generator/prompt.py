@@ -10,6 +10,7 @@ from silero_vad import get_speech_timestamps
 from torchaudio.transforms import Resample
 
 from voxtream.config import SpeechGeneratorConfig
+from voxtream.resources import find_file
 from voxtream.utils.dataset.audio import normalize_loudness
 from voxtream.utils.generator.helpers import autocast_ctx
 
@@ -176,6 +177,8 @@ def encode_prompt_audio(
     the model inputs from it). With `config.cache_prompt` the result is read from,
     else written to, `<stem>.prompt.npy` next to the audio.
     """
+    # a prompt of the repository ("assets/audio/english_male.flac") outside a checkout
+    prompt_audio_path = find_file(prompt_audio_path)
     prompt_path = prompt_audio_path.parent / f"{prompt_audio_path.stem}.prompt.npy"
     if config.cache_prompt and prompt_path.exists():
         prompt_data = np.load(prompt_path, allow_pickle=True).item()

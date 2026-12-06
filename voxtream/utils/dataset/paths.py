@@ -33,9 +33,11 @@ SEAMLESS_SUFFIX = ".seamless.json"
 _AUDIO_SUFFIXES = (".mp3", ".flac", ".wav", ".opus", ".ogg")
 
 
-def audio_path(path: str, audio_dir: Union[str, Path]) -> str:
-    """The audio file of a protocol path."""
-    return os.path.join(audio_dir, path + AUDIO_SUFFIX)
+def audio_path(
+    path: str, audio_dir: Union[str, Path], suffix: str = AUDIO_SUFFIX
+) -> str:
+    """The audio file of a protocol path; `suffix` for a dataset that is not mp3."""
+    return os.path.join(audio_dir, path + suffix)
 
 
 def alignment_path(
@@ -48,7 +50,7 @@ def alignment_path(
 
 def check_protocol(path: str) -> None:
     """
-    Refuse a protocol written the old way, with absolute paths and extensions.
+    Refuse a protocol with absolute paths or audio extensions.
 
     Joined to a root, such a path names a file that does not exist, and every stage treats
     a missing file as one bad utterance, so the run would finish having skipped them all.

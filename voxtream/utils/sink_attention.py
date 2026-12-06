@@ -347,7 +347,7 @@ class PhoneSinkAttention:
         self.phone_former: nn.Module | None = None
         self.emb: torch.Tensor | None = None
         self.tokens: torch.Tensor | None = None
-        self.embed: Callable[[torch.Tensor], torch.Tensor] | None = None
+        self.embed: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None
         # a captured `_step` of exactly `graph_rows` rows, see `enable_graph`
         self.step_fn: Callable | None = None
         self.graph_rows = 0
@@ -482,7 +482,7 @@ class PhoneSinkAttention:
     def extend(
         self,
         phone_tokens: torch.Tensor,
-        embed: Callable[[torch.Tensor], torch.Tensor],
+        embed: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
     ) -> torch.Tensor:
         """
         Encode the rows of `phone_tokens` not encoded yet, and those still able to
@@ -494,7 +494,9 @@ class PhoneSinkAttention:
                 a chunk of punctuation alone lands on the last phoneme sent - and is
                 re-encoded with the rows after it; a change further back than the
                 receptive field of the newest key dropped from the cache is an error.
-            embed: token embedding of the phoneme transformer
+            embed: token embedding of the phoneme transformer: the tokens of some
+                rows and their positions in the stream, which say what else the rows
+                take (the language of a row), to their embeddings
 
         Returns:
             (batch_size, seq_len, dim) view of the output buffer, updated in place by
@@ -622,7 +624,7 @@ class PhoneSinkAttention:
         Returns:
             (batch_size, seq_len, dim) outputs
         """
-        emb = self.embed(tokens)
+        emb = self.embed(tokens, pos)
         batch_size = emb.size(0)
         mask = self._mask(slots)
         for layer in self.phone_former.layers:

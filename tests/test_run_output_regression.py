@@ -16,7 +16,12 @@ import voxtream.run as run
 
 # model: generator config, fixture directory and the extra arguments of `voxtream`
 MODELS = {
-    "voxtream2.5": ("configs/generator.json", "assets/test", []),
+    "voxtream3": ("configs/generator.json", "assets/test", []),
+    "voxtream2.5": (
+        "configs/generator_voxtream2.5.json",
+        "assets/test/voxtream2.5",
+        [],
+    ),
     # as the regression test of the release ran it
     "voxtream2.1": (
         "configs/generator_voxtream2.1.json",
@@ -74,7 +79,7 @@ def test_run_main_output_matches_reference(model, monkeypatch, tmp_path):
             "-c",
             str(config_path),
             "-pa",
-            str(REPO_ROOT / "assets" / "test" / "english_male.wav"),
+            str(REPO_ROOT / "assets" / "test" / "english_male.flac"),
             "-t",
             "reference text",
             "-o",

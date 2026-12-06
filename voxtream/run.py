@@ -16,6 +16,18 @@ from voxtream.utils.generator import (
     set_seed,
     text_generator,
 )
+from voxtream.utils.generator.setup import model_languages
+from voxtream.utils.text.languages import language_name
+
+
+def print_languages(config: SpeechGeneratorConfig) -> None:
+    """The languages of the model of the config, a code and a name a line."""
+    languages = model_languages(config)
+    if not languages:
+        print(f"{config.model_repo} speaks English alone (no --language)")
+        return
+    for code in sorted(languages, key=language_name):
+        print(f"{code:4s} {language_name(code)}")
 
 
 def main():
@@ -25,7 +37,7 @@ def main():
         "--prompt-audio",
         type=existing_file,
         help="Path to the prompt audio file (5-10 sec of target voice. Max 20 sec).",
-        default="assets/audio/english_male.wav",
+        default="assets/audio/english_male.flac",
     )
     parser.add_argument(
         "-t",
@@ -68,11 +80,29 @@ def main():
         action="store_true",
         help="Enables prompt enhancement",
     )
+    parser.add_argument(
+        "-l",
+        "--language",
+        type=str,
+        default=None,
+        help="Language of the text for a multilingual model, by its code (de, fr, "
+        "cmn, ...; see --list-languages); English if not given. The prompt may be of "
+        "another language.",
+    )
+    parser.add_argument(
+        "--list-languages",
+        action="store_true",
+        help="Print the languages of the model of the config and exit",
+    )
     args = parser.parse_args()
 
-    set_seed()
     with open(args.config) as f:
         config = SpeechGeneratorConfig(**json.load(f))
+    if args.list_languages:
+        print_languages(config)
+        return
+
+    set_seed()
 
     with open(args.spk_rate_config) as f:
         spk_rate_config = json.load(f)
@@ -91,6 +121,7 @@ def main():
         text=text_generator(args.text) if args.full_stream else args.text,
         speaking_rate=speaking_rate,
         enhance_prompt=args.prompt_enhancement,
+        language=args.language,
     )
 
     audio_frames = [audio_frame for audio_frame, _ in speech_stream]

@@ -1,5 +1,6 @@
 """Round trip of the GGUF converter and the llama.cpp backend on tiny random stacks."""
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -99,13 +100,17 @@ def test_prompt_bias_copies():
 
 
 def test_manifest_and_gguf_dir(converted, tmp_path):
-    """The GGUF files sit next to the model weights: the manifest lists the q8_0 files
-    and the stacks and nothing else, and the files are found in `gguf_dir`, else in a
-    local `model_repo`."""
+    """The GGUF files sit next to the model weights: the manifest lists the q8_0 files,
+    the stacks and the CPU weights and nothing else, and the files are found in
+    `gguf_dir`, else in a local `model_repo`."""
     from types import SimpleNamespace
 
     manifest = convert.load_manifest(converted)
-    assert set(manifest) == {convert.FILES_KEY, convert.STACKS_KEY}
+    assert set(manifest) == {
+        convert.FILES_KEY,
+        convert.STACKS_KEY,
+        convert.CPU_WEIGHTS_KEY,
+    }
     files = manifest[convert.FILES_KEY]
     assert all(name.endswith("-q8_0.gguf") for name in files.values())
     assert all((converted / name).exists() for name in files.values())
@@ -218,3 +223,53 @@ def test_mimi_backend_resets_with_streaming_state(tmp_path):
     stack(torch.randn(1, 64, 2))
     mimi.reset_streaming()
     assert stack.pos == 0 and mimi.calls == ["start", "reset"]
+
+
+def test_cpu_weights(tiny_model, converted):
+    """The CPU weights are the weights of the model the GGUF files do not hold."""
+    from safetensors.torch import load_file
+
+    manifest = json.loads((converted / convert.MANIFEST_NAME).read_text())
+    assert manifest[convert.CPU_WEIGHTS_KEY] == convert.CPU_WEIGHTS_NAME
+    assert backend.cpu_weights_path(converted) == converted / convert.CPU_WEIGHTS_NAME
+    weights = load_file(converted / convert.CPU_WEIGHTS_NAME)
+    state_dict = tiny_model.state_dict()
+    held = ("temp_former.", "dep_former.", "mog_head.mlp.", "sem_head.")
+    kept = {k for k in state_dict if not k.startswith(held)}
+    # the low rank of the tiny head (4) does not split into q8_0 blocks
+    assert set(weights) == kept
+    assert all(torch.equal(weights[k], state_dict[k]) for k in kept)
+
+
+def test_cpu_state_dict_q8_tables(tiny_model):
+    from voxtream.utils.mog import q8_0_dequantize
+
+    specs = convert.model_specs(tiny_model)
+    low_mat = torch.randn(8, 16, 32)
+    proj_mus = torch.randn(8 * 32, 64)
+    state_dict = {
+        "mog_head.low_mat": low_mat,
+        "mog_head.proj_mus.weight": proj_mus,
+        "mog_head.mlp.0.up_proj.weight": torch.randn(4, 4),
+        "temp_former.layers.0.attn.q_proj.weight": torch.randn(4, 4),
+        "sem_head.weight": torch.randn(4, 4),
+        "audio_embeddings.weight": torch.randn(4, 4),
+        "phone_former.norm.scale": torch.randn(4),
+    }
+    out = convert.cpu_state_dict(state_dict, specs, bf16=True)
+    assert set(out) == {
+        "audio_embeddings.weight",
+        "phone_former.norm.scale",
+        "mog_head.low_mat_q8",
+        "mog_head.low_mat_q8_scale",
+        "mog_head.proj_mus_q8",
+        "mog_head.proj_mus_q8_scale",
+    }
+    assert out["audio_embeddings.weight"].dtype == torch.bfloat16
+    assert out["phone_former.norm.scale"].dtype == torch.float32
+    assert out["mog_head.proj_mus_q8"].shape == (8, 32, 2, 32)
+    assert out["mog_head.low_mat_q8"].shape == (8, 16, 1, 32)
+    mus = q8_0_dequantize(
+        out["mog_head.proj_mus_q8"], out["mog_head.proj_mus_q8_scale"]
+    )
+    assert torch.allclose(mus.flatten(0, 1), proj_mus, atol=0.03)

@@ -3,7 +3,7 @@
 import random
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 import torch
 import torch.nn as nn
@@ -29,6 +29,13 @@ from voxtream.utils.sink_attention import (
     SinkAttention,
     SinkAttentionConfig,
 )
+
+# language token of a text whose language is not given: the unconditional row of
+# classifier-free guidance, and a share of the training samples (`dataset.cfg_prob`)
+LANGUAGE_UNK = 0
+# in the languages of the rows of a stream (`Model.set_row_languages`): a row that
+# speaks the language of its stream
+STREAM_LANGUAGE = -1
 
 
 @dataclass
@@ -94,6 +101,20 @@ class ModelConfig:
     # projection; the others, and the prompt, take the embeddings of all codebooks.
     # Below 1 the model reads either input.
     mog_input_prob: float = 1.0
+    # The acoustic prompt takes that projection too, so those codebooks have no
+    # embeddings in the model at all: `audio_embeddings` holds the codebooks before
+    # them, and a frame whose tokens there are special - the padding, the masked prompt
+    # of classifier-free guidance - has a vector of its own (`mog_input_special`).
+    # Needs `mog_input_prob: 1.0`.
+    mog_input_prompt: bool = False
+    # Languages of a multilingual model, by the codes the stores are built with. Each
+    # has an embedding that is added to every phoneme embedding on the input of the
+    # phoneme transformer; token `LANGUAGE_UNK` comes before them, so the token of a
+    # language is its place in this list plus one. None is a model of one language,
+    # without the embedding. A sample of the training data has one language; at
+    # inference the rows of a text may differ in theirs (`Model.set_row_languages`),
+    # for a word of another language in a sentence.
+    languages: Optional[List[str]] = None
 
     @property
     def flat_phone_vocab(self) -> bool:
@@ -167,8 +188,42 @@ class Model(nn.Module):
                 ).view(1, 1, -1),
                 persistent=False,
             )
+        self.lang_embeddings = None
+        if config.languages:
+            if len(set(config.languages)) != len(config.languages):
+                raise ValueError("a language is listed twice in the model config")
+            # zero, as the attribute streams: a checkpoint trained without languages
+            # keeps its behaviour until the embeddings learn something
+            self.lang_embeddings = nn.Embedding(
+                len(config.languages) + 1, phone_former_dim
+            )
+            nn.init.zeros_(self.lang_embeddings.weight)
+            # language tokens of the rows of the stream the generator is on, see
+            # `set_language`; updated in place, as a captured step reads them
+            self.register_buffer(
+                "stream_language_ids",
+                torch.full((1,), LANGUAGE_UNK, dtype=torch.int64),
+                persistent=False,
+            )
+            # language tokens of the rows of that stream which speak another language
+            # than it does, by their position; see `set_row_languages`
+            self.register_buffer(
+                "stream_row_language_ids",
+                torch.full(
+                    (self.phone_former.max_seq_len,), STREAM_LANGUAGE, dtype=torch.int64
+                ),
+                persistent=False,
+            )
+        # codebooks with an embedding: all of them, or those before the latent input
+        self.num_embedded_codebooks = config.num_codebooks
+        if config.mog_input_prompt:
+            if not config.mog_input_codebooks or config.mog_input_prob != 1.0:
+                raise ValueError(
+                    "mog_input_prompt needs mog_input_codebooks and mog_input_prob 1.0"
+                )
+            self.num_embedded_codebooks -= config.mog_input_codebooks
         self.audio_embeddings = nn.Embedding(
-            config.audio_vocab_size * config.num_codebooks, config.embedding_dim
+            config.audio_vocab_size * self.num_embedded_codebooks, config.embedding_dim
         )
 
         self.spk_emb_proj = nn.Linear(
@@ -180,6 +235,7 @@ class Model(nn.Module):
             bias=False,
         )
         self.mog_input_proj = None
+        self.mog_input_special = None
         if config.dep_former_head == "ar":
             if config.mog_input_codebooks:
                 raise ValueError("mog_input_codebooks needs dep_former_head: mog")
@@ -209,6 +265,14 @@ class Model(nn.Module):
                 )
                 nn.init.zeros_(self.mog_input_proj.weight)
                 nn.init.zeros_(self.mog_input_proj.bias)
+            if config.mog_input_prompt:
+                # one vector per special token (UNK, PAD) for a frame that has it in
+                # the codebooks of the latent input
+                self.mog_input_special = nn.Embedding(
+                    config.audio_vocab_size - config.mog_codebook_size,
+                    config.embedding_dim,
+                )
+                nn.init.zeros_(self.mog_input_special.weight)
             self.mog_head = MoGHead(
                 hidden_dim=dep_former_dim,
                 latent_dim=config.mog_latent_dim,
@@ -340,6 +404,76 @@ class Model(nn.Module):
                     max_rows=max_phone_rows,
                     num_streams=1 + len(self.config.phone_attr_vocab_sizes),
                 )
+            if self.lang_embeddings is not None:
+                self.register_buffer(
+                    "stream_language_ids",
+                    torch.full((max_batch_size,), LANGUAGE_UNK, dtype=torch.int64),
+                    persistent=False,
+                )
+                # as many rows as a stream may have: the encoder above may have
+                # extended the position range of the phoneme transformer
+                self.register_buffer(
+                    "stream_row_language_ids",
+                    torch.full(
+                        (self.phone_former.max_seq_len,),
+                        STREAM_LANGUAGE,
+                        dtype=torch.int64,
+                    ),
+                    persistent=False,
+                )
+
+    def language_id(self, language: Optional[str]) -> int:
+        """The token of a language code of the model config, `LANGUAGE_UNK` for None."""
+        if language is None or self.lang_embeddings is None:
+            return LANGUAGE_UNK
+        if language not in self.config.languages:
+            raise ValueError(
+                f"the model has no language {language!r}; it has "
+                + ", ".join(self.config.languages)
+            )
+        return self.config.languages.index(language) + 1
+
+    def set_language(self, language: Optional[str]) -> None:
+        """
+        Language of the stream the generator encodes next, for the calls of
+        `encode_phonemes` and `extract_phoneme_embeddings` that bring no language of
+        their own. The first row of the batch speaks it; the rows after it, the
+        unconditional ones of classifier-free guidance, keep `LANGUAGE_UNK`. A model
+        without languages takes any call and does nothing.
+
+        It starts a stream: every row of it speaks this language until
+        `set_row_languages` says otherwise.
+        """
+        if self.lang_embeddings is None:
+            return
+        self.stream_language_ids.fill_(LANGUAGE_UNK)
+        self.stream_language_ids[0] = self.language_id(language)
+        self.stream_row_language_ids.fill_(STREAM_LANGUAGE)
+
+    def set_row_languages(self, start: int, languages: Sequence[Optional[str]]) -> None:
+        """
+        The languages of the rows `[start, start + len(languages))` of the stream the
+        generator is on, for a text that switches language: a word of another language
+        takes the embedding of that language on its phonemes, where the model was
+        trained on samples of one language each. None is the language of the stream
+        (`set_language`). Only the first row of the batch takes them; the unconditional
+        rows keep `LANGUAGE_UNK`. Call it before the rows are encoded.
+        """
+        if self.lang_embeddings is None or not len(languages):
+            return
+        end = start + len(languages)
+        if end > self.stream_row_language_ids.numel():
+            raise ValueError(
+                f"rows {start}..{end} are past the "
+                f"{self.stream_row_language_ids.numel()} rows of a phoneme stream"
+            )
+        ids = [
+            STREAM_LANGUAGE if language is None else self.language_id(language)
+            for language in languages
+        ]
+        self.stream_row_language_ids[start:end] = torch.tensor(
+            ids, dtype=torch.int64, device=self.stream_row_language_ids.device
+        )
 
     def extract_phoneme_embeddings(
         self,
@@ -349,12 +483,15 @@ class Model(nn.Module):
         prompt_len: int = None,
         look_ahead_phones: int = None,
         punct_del_indices: torch.Tensor = None,
+        language_ids: torch.Tensor = None,
     ) -> torch.Tensor:
         """
         Args:
             phone_tokens: (batch_size, phone_seq_len, 5) root and attribute streams, or
                 (batch_size, phone_seq_len) tokens of the flat vocabulary
             phoneme_embedding_indices: (batch_size, seq_len, 2)
+            language_ids: (batch_size,) language tokens of a model with languages;
+                outside training they default to those of `set_language`
             look_ahead_phones: phonemes available past the pointer. The look-ahead mask
                 is picked to match it, because a mask of `la` compounds through the stack
                 into a receptive field of roughly `max_look_ahead * la` phonemes: asking
@@ -368,7 +505,7 @@ class Model(nn.Module):
         Returns:
             (batch_size, seq_len, dim)
         """
-        emb = self._embed_phone_tokens(phone_tokens)
+        emb = self._embed_phone_tokens(phone_tokens, language_ids)
         if input_pos is None:
             input_pos = torch.arange(0, emb.shape[1]).unsqueeze(0).long().to(emb.device)
 
@@ -438,22 +575,62 @@ class Model(nn.Module):
             (batch_size, phone_seq_len, dim) a view of the encoder's buffer, kept up to
             date by later calls
         """
-        return self.phone_sink_attention.extend(phone_tokens, self._embed_phone_tokens)
+        return self.phone_sink_attention.extend(phone_tokens, self._embed_phone_rows)
 
-    def _embed_phone_tokens(self, phone_tokens: torch.Tensor) -> torch.Tensor:
+    def _embed_phone_rows(
+        self, phone_tokens: torch.Tensor, pos: torch.Tensor
+    ) -> torch.Tensor:
+        """`_embed_phone_tokens` of the rows at the positions `pos` of a stream."""
+        return self._embed_phone_tokens(phone_tokens, pos=pos)
+
+    def _embed_phone_tokens(
+        self,
+        phone_tokens: torch.Tensor,
+        language_ids: torch.Tensor = None,
+        pos: torch.Tensor = None,
+    ) -> torch.Tensor:
         """
         Args:
             phone_tokens: (batch_size, phone_seq_len, 5) root and attribute streams, or
                 (batch_size, phone_seq_len) tokens of the flat vocabulary
+            language_ids: (batch_size,) language tokens, see
+                `extract_phoneme_embeddings`
+            pos: (phone_seq_len,) positions of the rows in the stream of the generator,
+                for the languages of `set_row_languages`; the first rows of it if not
+                given. Not used with `language_ids`
 
         Returns:
             (batch_size, phone_seq_len, dim) input of the phoneme transformer
         """
         if self.config.flat_phone_vocab:
-            return self.phone_embeddings(phone_tokens)
-        return self.phone_embeddings(phone_tokens[..., 0]) + self.phone_attr_embeddings(
-            phone_tokens[..., 1:] + self.phone_attr_offsets
-        ).sum(dim=-2)
+            emb = self.phone_embeddings(phone_tokens)
+        else:
+            attributes = phone_tokens[..., 1:] + self.phone_attr_offsets
+            emb = self.phone_embeddings(phone_tokens[..., 0])
+            emb = emb + self.phone_attr_embeddings(attributes).sum(dim=-2)
+        if self.lang_embeddings is None:
+            return emb
+        if language_ids is None:
+            if self.training:
+                raise ValueError(
+                    "a model with languages trains on the language of every sample: "
+                    "pass language_ids"
+                )
+            language_ids = self.stream_language_ids
+            if language_ids.size(0) < emb.size(0):  # no stream set up: no language
+                language_ids = language_ids.new_full((emb.size(0),), LANGUAGE_UNK)
+            language_ids = language_ids[: emb.size(0)]
+            # the rows of the stream with a language of their own, in the row of the
+            # batch that speaks. No branch on whether there are any: a captured step
+            # of the encoder runs this for every stream
+            if pos is None:
+                pos = torch.arange(emb.size(1), device=emb.device)
+            own = self.stream_row_language_ids[pos]
+            row_ids = language_ids.unsqueeze(1).repeat(1, emb.size(1))
+            row_ids[0] = torch.where(own == STREAM_LANGUAGE, row_ids[0], own)
+            return emb + self.lang_embeddings(row_ids).to(emb.dtype)
+        # every row of the sequence takes it, the masked text of the prompt included
+        return emb + self.lang_embeddings(language_ids).unsqueeze(1).to(emb.dtype)
 
     def generate_frame(
         self,
@@ -491,6 +668,9 @@ class Model(nn.Module):
             first = self.config.num_codebooks - self.config.mog_input_codebooks
             h = phone_emb + audio_emb[:, :first].sum(dim=1, dtype=dtype)
             h = (h + self._latent_input.unsqueeze(1)).to(dtype)
+        elif self.mog_input_special is not None:
+            # the acoustic prompt: the latent of its tokens through the projection
+            h = (phone_emb + self._audio_input(audio_emb, audio_tokens)).to(dtype)
         else:
             emb = torch.cat([phone_emb.unsqueeze(1), audio_emb], dim=1)
             h = emb.sum(dim=1, dtype=dtype)
@@ -647,7 +827,8 @@ class Model(nn.Module):
                 embedding
             c0_embed: (batch_size, 1, dim) semantic token embedding
             cfg_gamma: classifier-free guidance of the MoG step, see `MoGHead.sample`
-            ar_cfg_gamma, ar_temperature: see `sample_acoustic_token`, AR codebooks only
+            ar_cfg_gamma, ar_temperature: `cfg_ac_gamma` and `temperature` of
+                `sample_acoustic_token`, AR codebooks only (decoded greedily)
 
         Returns:
             (batch_size', num_codebooks - 1) acoustic tokens, batch_size' is 1 with CFG.
@@ -679,7 +860,9 @@ class Model(nn.Module):
             logits = h @ self.mog_ar_head[level].to(dtype)
             logits = logits[:, : self.config.mog_codebook_size].float()
             step_tokens = sample_acoustic_token(
-                logits, temperature=ar_temperature, cfg_ac_gamma=ar_cfg_gamma
+                logits,
+                temperature=ar_temperature,
+                cfg_ac_gamma=ar_cfg_gamma,
             )
             latent = self.mog_codebooks[level, step_tokens.squeeze(-1)]
             prefix = latent if prefix is None else prefix + latent
@@ -852,9 +1035,14 @@ class Model(nn.Module):
         codebooks, which has no latent. Outside training every frame takes the
         embeddings.
 
+        With `mog_input_prompt` those codebooks have no embeddings: every frame takes
+        the projection, the prompt and outside training included, and a frame with a
+        special token there takes the vector of that token.
+
         Args:
-            audio_emb: (batch_size, num_codebooks, seq_len, dim) embeddings
-            audio_tokens: (batch_size, num_codebooks, seq_len) their tokens
+            audio_emb: (batch_size, num_codebooks, seq_len, dim) embeddings, of the
+                codebooks that have them
+            audio_tokens: (batch_size, num_codebooks, seq_len) the tokens of all
             prompt_lens: (batch_size,) frames of acoustic prompt at the head
 
         Returns:
@@ -862,16 +1050,23 @@ class Model(nn.Module):
         """
         num_codebooks = self.config.num_codebooks
         first = num_codebooks - self.config.mog_input_codebooks
-        head, tail = audio_emb[:, :first].sum(dim=1), audio_emb[:, first:].sum(dim=1)
+        head = audio_emb[:, :first].sum(dim=1)
 
-        tokens = audio_tokens[:, first:]
-        valid = (tokens < self.config.mog_codebook_size).all(dim=1)
-        tokens = tokens.clamp_max(self.config.mog_codebook_size - 1)
+        special = audio_tokens[:, first:]
+        valid = (special < self.config.mog_codebook_size).all(dim=1)
+        tokens = special.clamp_max(self.config.mog_codebook_size - 1)
         latent = 0
         for i, codebook in enumerate(range(first, num_codebooks)):
             latent = latent + self.mog_codebooks[codebook - 1][tokens[:, i]]
-        proj = self.mog_input_proj(latent.to(tail.dtype)).to(tail.dtype)
+        proj = self.mog_input_proj(latent.to(head.dtype)).to(head.dtype)
 
+        if self.mog_input_special is not None:
+            # the special token of the frame, which all its codebooks share
+            special = (special.amax(dim=1) - self.config.mog_codebook_size).clamp_min(0)
+            tail = self.mog_input_special(special).to(head.dtype)
+            return head + torch.where(valid.unsqueeze(-1), proj, tail)
+
+        tail = audio_emb[:, first:].sum(dim=1)
         batch_size, seq_len = valid.shape
         prob = self.config.mog_input_prob if self.training else 0.0
         chosen = torch.rand(batch_size, 1, device=valid.device) < prob
@@ -1088,6 +1283,7 @@ class Model(nn.Module):
         spk_embeddings: torch.Tensor = None,
         depth_audio_tokens: torch.Tensor = None,
         punct_del_indices: torch.Tensor = None,
+        language_ids: torch.Tensor = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -1101,6 +1297,7 @@ class Model(nn.Module):
                 transformer, defaults to `audio_tokens`
             punct_del_indices: (batch_size, num_punct) rows of the punctuation tokens of
                 the flat vocabulary, padded with -1
+            language_ids: (batch_size,) language tokens, for a model with languages
 
         Returns:
             sem_logits: (batch_size, dim, seq_len)
@@ -1108,7 +1305,9 @@ class Model(nn.Module):
             rand_idx: (amortized_seq_len,)
         """
         phone_emb = self.extract_phoneme_embeddings(
-            phone_tokens, punct_del_indices=punct_del_indices
+            phone_tokens,
+            punct_del_indices=punct_del_indices,
+            language_ids=language_ids,
         )
         phone_emb = self.reorder_phone_emb(phone_emb, phoneme_embedding_indices)
 
@@ -1131,7 +1330,16 @@ class Model(nn.Module):
         return self.audio_embeddings(tokens + codebook * self.config.audio_vocab_size)
 
     def _embed_audio_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
-        audio_tokens = tokens + self.audio_shifts.to(tokens.device)
+        """
+        Args:
+            tokens: (batch_size, num_codebooks, seq_len)
+
+        Returns:
+            (batch_size, num_embedded_codebooks, seq_len, dim): every codebook, or
+            with `mog_input_prompt` those before the latent input
+        """
+        num = self.num_embedded_codebooks
+        audio_tokens = tokens[:, :num] + self.audio_shifts[:, :num].to(tokens.device)
         audio_embeds = self.audio_embeddings(audio_tokens)
 
         return audio_embeds

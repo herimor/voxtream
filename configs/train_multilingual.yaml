@@ -1,0 +1,411 @@
+hydra:
+  run:
+    dir: experiments/${exp_name}
+  output_subdir: null
+
+exp_name: voxtream3
+model_repo: herimor/voxtream2.5
+dataset_repo: null
+# root of the multilingual stores (-o of multilingual_stores.py)
+dataset_base_dir: ???
+# root of the English stores, as dataset_base_dir of configs/train.yaml
+english_base_dir: ???
+# null: the depth transformer and the model start from scratch
+dep_former_name: null
+dep_former_weight_path: null
+model_weight_path: null
+
+batch_size: 64
+# learning rate and epochs of configs/train.yaml. An epoch is 5.0 million entries here
+# (2.6 of English, 2.4 of the other languages) against 2.6 there, so ten of them are
+# about twice the optimizer steps of the English run: a starting point, not a measured
+# choice.
+lr: 0.0002
+initial_lr: 0.00001
+max_epochs: 10
+max_steps: -1
+warmup_epochs: 1
+weight_decay: 0.01
+precision: bf16-mixed
+gradient_clip_val: 0.5
+seed: 42
+num_workers: 8
+log_every_n_steps: 50
+gpus: -1
+logging_interval: step
+save_weights_only: true
+checkpoint_every_n_steps: null
+save_top_k_epochs: -1
+strategy: ddp
+compile_forward: true
+shuffle: true
+# parameters kept as loaded, by name prefix; none: every weight is trained
+freeze: []
+mimi_repo: kyutai/moshiko-pytorch-bf16
+mimi_name: tokenizer-e351c8d8-checkpoint125.safetensors
+mimi_weight_path: null
+
+dataset:
+  name: aligned
+  # the vocabulary of the model: every multilingual store has a copy of it. A store
+  # built with another one (the English stores) is rewritten for it as it is read.
+  phoneme_vocab: cml-tts/de/phoneme_vocab.json
+  # A store is a path under dataset_base_dir and is of the language of its meta.json;
+  # the English stores have none there, so they name it.
+  datasets:
+    emilia_en:
+      path: ${english_base_dir}/emilia/40k/80sec
+      lang: en
+    hifitts2_en:
+      path: ${english_base_dir}/hifitts2/15k/80sec
+      lang: en
+    # AkylAI, 16 h
+    akylai_ky: akylai/ky
+    # Amharic TTS Clean, 57 h
+    amharic_tts_clean_am: amharic-tts-clean/am
+    # ClArTTS, 11 h
+    clartts_ar: clartts/ar
+    # CML-TTS, 2,935 h
+    cml_tts_de: cml-tts/de
+    cml_tts_es: cml-tts/es
+    cml_tts_fr: cml-tts/fr
+    cml_tts_it: cml-tts/it
+    cml_tts_nl: cml-tts/nl
+    cml_tts_pl: cml-tts/pl
+    cml_tts_pt: cml-tts/pt
+    # Common Voice 22, 8,636 h
+    commonvoice22_sidon_af: commonvoice22-sidon/af
+    commonvoice22_sidon_am: commonvoice22-sidon/am
+    commonvoice22_sidon_ar: commonvoice22-sidon/ar
+    commonvoice22_sidon_as: commonvoice22-sidon/as
+    commonvoice22_sidon_az: commonvoice22-sidon/az
+    commonvoice22_sidon_ba: commonvoice22-sidon/ba
+    commonvoice22_sidon_be: commonvoice22-sidon/be
+    commonvoice22_sidon_bg: commonvoice22-sidon/bg
+    commonvoice22_sidon_bn: commonvoice22-sidon/bn
+    commonvoice22_sidon_ca: commonvoice22-sidon/ca
+    commonvoice22_sidon_cs: commonvoice22-sidon/cs
+    commonvoice22_sidon_cy: commonvoice22-sidon/cy
+    commonvoice22_sidon_da: commonvoice22-sidon/da
+    commonvoice22_sidon_de: commonvoice22-sidon/de
+    commonvoice22_sidon_el: commonvoice22-sidon/el
+    commonvoice22_sidon_es: commonvoice22-sidon/es
+    commonvoice22_sidon_et: commonvoice22-sidon/et
+    commonvoice22_sidon_eu: commonvoice22-sidon/eu
+    commonvoice22_sidon_fa: commonvoice22-sidon/fa
+    commonvoice22_sidon_fi: commonvoice22-sidon/fi
+    commonvoice22_sidon_fr: commonvoice22-sidon/fr
+    commonvoice22_sidon_ga: commonvoice22-sidon/ga
+    commonvoice22_sidon_gn: commonvoice22-sidon/gn
+    commonvoice22_sidon_he: commonvoice22-sidon/he
+    commonvoice22_sidon_hi: commonvoice22-sidon/hi
+    commonvoice22_sidon_hu: commonvoice22-sidon/hu
+    commonvoice22_sidon_hy: commonvoice22-sidon/hy
+    commonvoice22_sidon_id: commonvoice22-sidon/id
+    commonvoice22_sidon_is: commonvoice22-sidon/is
+    commonvoice22_sidon_it: commonvoice22-sidon/it
+    commonvoice22_sidon_ja: commonvoice22-sidon/ja
+    commonvoice22_sidon_ka: commonvoice22-sidon/ka
+    commonvoice22_sidon_kk: commonvoice22-sidon/kk
+    commonvoice22_sidon_ko: commonvoice22-sidon/ko
+    commonvoice22_sidon_ku: commonvoice22-sidon/ku
+    commonvoice22_sidon_ky: commonvoice22-sidon/ky
+    commonvoice22_sidon_lt: commonvoice22-sidon/lt
+    commonvoice22_sidon_lv: commonvoice22-sidon/lv
+    commonvoice22_sidon_mk: commonvoice22-sidon/mk
+    commonvoice22_sidon_ml: commonvoice22-sidon/ml
+    commonvoice22_sidon_mn: commonvoice22-sidon/mn
+    commonvoice22_sidon_mr: commonvoice22-sidon/mr
+    commonvoice22_sidon_mt: commonvoice22-sidon/mt
+    commonvoice22_sidon_nb: commonvoice22-sidon/nb
+    commonvoice22_sidon_ne: commonvoice22-sidon/ne
+    commonvoice22_sidon_nl: commonvoice22-sidon/nl
+    commonvoice22_sidon_or: commonvoice22-sidon/or
+    commonvoice22_sidon_pa: commonvoice22-sidon/pa
+    commonvoice22_sidon_pl: commonvoice22-sidon/pl
+    commonvoice22_sidon_pt: commonvoice22-sidon/pt
+    commonvoice22_sidon_ro: commonvoice22-sidon/ro
+    commonvoice22_sidon_ru: commonvoice22-sidon/ru
+    commonvoice22_sidon_sd: commonvoice22-sidon/sd
+    commonvoice22_sidon_sk: commonvoice22-sidon/sk
+    commonvoice22_sidon_sl: commonvoice22-sidon/sl
+    commonvoice22_sidon_sq: commonvoice22-sidon/sq
+    commonvoice22_sidon_sr: commonvoice22-sidon/sr
+    commonvoice22_sidon_sv: commonvoice22-sidon/sv
+    commonvoice22_sidon_sw: commonvoice22-sidon/sw
+    commonvoice22_sidon_ta: commonvoice22-sidon/ta
+    commonvoice22_sidon_te: commonvoice22-sidon/te
+    commonvoice22_sidon_th: commonvoice22-sidon/th
+    commonvoice22_sidon_ti: commonvoice22-sidon/ti
+    commonvoice22_sidon_tr: commonvoice22-sidon/tr
+    commonvoice22_sidon_tt: commonvoice22-sidon/tt
+    commonvoice22_sidon_ug: commonvoice22-sidon/ug
+    commonvoice22_sidon_uk: commonvoice22-sidon/uk
+    commonvoice22_sidon_ur: commonvoice22-sidon/ur
+    commonvoice22_sidon_uz: commonvoice22-sidon/uz
+    commonvoice22_sidon_vi: commonvoice22-sidon/vi
+    commonvoice22_sidon_yue: commonvoice22-sidon/yue
+    # CoRal-TTS, 27 h
+    coral_tts_da: coral-tts/da
+    # Dialogs, 15 h
+    dialogs_ru_ru: dialogs-ru/ru
+    # Emilia, 27,406 h
+    emilia_cmn: emilia/cmn
+    emilia_de: emilia/de
+    emilia_fr: emilia/fr
+    emilia_ja: emilia/ja
+    emilia_ko: emilia/ko
+    # EuroSpeech, 1,250 h
+    eurospeech_bg: eurospeech/bg
+    eurospeech_bs: eurospeech/bs
+    eurospeech_da: eurospeech/da
+    eurospeech_et: eurospeech/et
+    eurospeech_hr: eurospeech/hr
+    eurospeech_is: eurospeech/is
+    eurospeech_lt: eurospeech/lt
+    eurospeech_lv: eurospeech/lv
+    eurospeech_mt: eurospeech/mt
+    eurospeech_nb: eurospeech/nb
+    eurospeech_pt: eurospeech/pt
+    eurospeech_sk: eurospeech/sk
+    eurospeech_sl: eurospeech/sl
+    eurospeech_sr: eurospeech/sr
+    eurospeech_uk: eurospeech/uk
+    # FeruzaSpeech, 40 h
+    feruza_speech_uz: feruza-speech/uz
+    # FLEURS-R, 613 h
+    fleurs_r_af: fleurs-r/af
+    fleurs_r_am: fleurs-r/am
+    fleurs_r_ar: fleurs-r/ar
+    fleurs_r_as: fleurs-r/as
+    fleurs_r_az: fleurs-r/az
+    fleurs_r_be: fleurs-r/be
+    fleurs_r_bg: fleurs-r/bg
+    fleurs_r_bn: fleurs-r/bn
+    fleurs_r_bs: fleurs-r/bs
+    fleurs_r_ca: fleurs-r/ca
+    fleurs_r_cmn: fleurs-r/cmn
+    fleurs_r_cs: fleurs-r/cs
+    fleurs_r_cy: fleurs-r/cy
+    fleurs_r_da: fleurs-r/da
+    fleurs_r_de: fleurs-r/de
+    fleurs_r_el: fleurs-r/el
+    fleurs_r_es: fleurs-r/es
+    fleurs_r_et: fleurs-r/et
+    fleurs_r_fa: fleurs-r/fa
+    fleurs_r_fi: fleurs-r/fi
+    fleurs_r_fr: fleurs-r/fr
+    fleurs_r_ga: fleurs-r/ga
+    fleurs_r_gu: fleurs-r/gu
+    fleurs_r_he: fleurs-r/he
+    fleurs_r_hi: fleurs-r/hi
+    fleurs_r_hr: fleurs-r/hr
+    fleurs_r_hu: fleurs-r/hu
+    fleurs_r_hy: fleurs-r/hy
+    fleurs_r_id: fleurs-r/id
+    fleurs_r_is: fleurs-r/is
+    fleurs_r_it: fleurs-r/it
+    fleurs_r_ja: fleurs-r/ja
+    fleurs_r_ka: fleurs-r/ka
+    fleurs_r_kk: fleurs-r/kk
+    fleurs_r_kn: fleurs-r/kn
+    fleurs_r_ko: fleurs-r/ko
+    fleurs_r_ky: fleurs-r/ky
+    fleurs_r_lt: fleurs-r/lt
+    fleurs_r_lv: fleurs-r/lv
+    fleurs_r_mi: fleurs-r/mi
+    fleurs_r_mk: fleurs-r/mk
+    fleurs_r_ml: fleurs-r/ml
+    fleurs_r_mn: fleurs-r/mn
+    fleurs_r_mr: fleurs-r/mr
+    fleurs_r_ms: fleurs-r/ms
+    fleurs_r_mt: fleurs-r/mt
+    fleurs_r_nb: fleurs-r/nb
+    fleurs_r_ne: fleurs-r/ne
+    fleurs_r_nl: fleurs-r/nl
+    fleurs_r_om: fleurs-r/om
+    fleurs_r_or: fleurs-r/or
+    fleurs_r_pa: fleurs-r/pa
+    fleurs_r_pl: fleurs-r/pl
+    fleurs_r_pt: fleurs-r/pt
+    fleurs_r_ro: fleurs-r/ro
+    fleurs_r_ru: fleurs-r/ru
+    fleurs_r_sd: fleurs-r/sd
+    fleurs_r_sk: fleurs-r/sk
+    fleurs_r_sl: fleurs-r/sl
+    fleurs_r_sr: fleurs-r/sr
+    fleurs_r_sv: fleurs-r/sv
+    fleurs_r_sw: fleurs-r/sw
+    fleurs_r_ta: fleurs-r/ta
+    fleurs_r_te: fleurs-r/te
+    fleurs_r_th: fleurs-r/th
+    fleurs_r_tr: fleurs-r/tr
+    fleurs_r_uk: fleurs-r/uk
+    fleurs_r_ur: fleurs-r/ur
+    fleurs_r_uz: fleurs-r/uz
+    fleurs_r_vi: fleurs-r/vi
+    fleurs_r_yue: fleurs-r/yue
+    # IndicVoices-R, 988 h
+    indicvoices_r_as: indicvoices-r/as
+    indicvoices_r_bn: indicvoices-r/bn
+    indicvoices_r_gu: indicvoices-r/gu
+    indicvoices_r_hi: indicvoices-r/hi
+    indicvoices_r_kn: indicvoices-r/kn
+    indicvoices_r_ml: indicvoices-r/ml
+    indicvoices_r_mr: indicvoices-r/mr
+    indicvoices_r_ne: indicvoices-r/ne
+    indicvoices_r_or: indicvoices-r/or
+    indicvoices_r_pa: indicvoices-r/pa
+    indicvoices_r_ta: indicvoices-r/ta
+    indicvoices_r_te: indicvoices-r/te
+    indicvoices_r_ur: indicvoices-r/ur
+    # KazakhTTS2, 93 h
+    kazakh_tts_kk: kazakh-tts/kk
+    # ManaTTS, 48 h
+    mana_tts_fa: mana-tts/fa
+    # Nord-Parl-TTS, 2,729 h
+    nord_parl_tts_fi: nord-parl-tts/fi
+    nord_parl_tts_sv: nord-parl-tts/sv
+    # OpenSLR 32, 3 h
+    openslr_32_af: openslr-32/af
+    # Rasa, 173 h
+    rasa_gu: rasa/gu
+    rasa_kn: rasa/kn
+    rasa_pa: rasa/pa
+    rasa_sd: rasa/sd
+    # SASPEECH, 18 h
+    saspeech_he: saspeech/he
+    # TatarTTS, 58 h
+    tatar_tts_tt: tatar-tts/tt
+    # viVoice, 943 h
+    vivoice_vi: vivoice/vi
+    # WAXAL, 412 h
+    waxal_am: waxal/am
+    waxal_om: waxal/om
+    waxal_ti: waxal/ti
+    # Webinars, 1,702 h
+    webinars_ru: webinars/ru
+    # WorldSpeech, 1,153 h
+    worldspeech_af: worldspeech/af
+    worldspeech_am: worldspeech/am
+    worldspeech_az: worldspeech/az
+    worldspeech_el: worldspeech/el
+    worldspeech_fa: worldspeech/fa
+    worldspeech_gu: worldspeech/gu
+    worldspeech_he: worldspeech/he
+    worldspeech_hi: worldspeech/hi
+    worldspeech_hy: worldspeech/hy
+    worldspeech_id: worldspeech/id
+    worldspeech_kk: worldspeech/kk
+    worldspeech_kn: worldspeech/kn
+    worldspeech_mi: worldspeech/mi
+    worldspeech_ml: worldspeech/ml
+    worldspeech_mn: worldspeech/mn
+    worldspeech_mr: worldspeech/mr
+    worldspeech_ms: worldspeech/ms
+    worldspeech_om: worldspeech/om
+    worldspeech_pl: worldspeech/pl
+    worldspeech_ro: worldspeech/ro
+    worldspeech_sq: worldspeech/sq
+    worldspeech_ti: worldspeech/ti
+    worldspeech_tr: worldspeech/tr
+    # YO-CPT-ru, 408 h
+    yo_cpt_ru_ru: yo-cpt-ru/ru
+
+  audio_delay_frames: 1
+  pad_len: 1
+  dtype: int64
+  # share of the samples that lose the acoustic prompt, the speaker embedding and the
+  # language, each drawn on its own, for classifier-free guidance
+  cfg_prob: 0.1
+  mimi_tps: 12.5
+  prompt_loss: true
+  # entries are checked against the crop settings once, at construction; the result is
+  # cached beside each store, so only the first run with a given crop config pays
+  validation_jobs: 16
+
+  crop:
+    crop_frames: 750 # 60 s of the 80 s entry
+    prompt_length_sec: [3, 10]
+    num_phones_per_frame: 2
+    # end of the crop
+    # how often a sentence end is preferred; an entry without one falls through to an
+    # open end, so the realized share is a little lower (~0.45 on Emilia)
+    eos_prob: 0.5
+    end_slack_frames: 125 # how far back from the fullest window an end may be drawn
+    min_content_frames: 250
+    min_end_pause_frames: 2 # 160 ms; over half of Emilia's sentence ends have no pause
+    max_end_pause_frames: 4 # at most 320 ms of it is held on the last phoneme
+    # frames of the closing pause the pointer spends on [EOS] instead. This is what
+    # supervises the step generation ends on; without it the model reads the end of the
+    # text as a pause before the next sentence and keeps talking
+    eos_hold_frames: 2
+    short_pause_frames: 1 # 80 ms, enough to end an open crop
+    # start of the crop
+    min_start_pause_frames: 1
+    # unaligned look-ahead past an open end, drawn per sample; the largest stays at the
+    # phoneme transformer's receptive field (~25 phonemes at max_look_ahead 5)
+    extra_phonemes: [8, 16, 32]
+    # label dropout, for a text stream that does not know what follows yet
+    drop_all_labels_prob: 0.05
+    drop_punct_prob: 0.1
+    drop_open_end_prob: 0.5
+
+model:
+  phone_former: phone_former
+  temp_former: temp_former
+  # dep_former: 2 layers at half the MLP width of the 4-layer dep_former_csm of CSM
+  dep_former: dep_former
+  # root stream: PAD BOS EOS UNK PROMPT + the 157 phoneme roots of the vocabulary
+  phone_root_vocab_size: 162
+  # prefix (PAD ˈ ˌ and the Russian stress), suffix (PAD ː), punctuation (PAD . , ? !),
+  # end of word (PAD EOW), tone (PAD + 17), marks such as aspiration (PAD + 16)
+  phone_attr_vocab_sizes: [4, 2, 5, 2, 18, 17]
+  audio_vocab_size: 2050
+  audio_pad_size: 0
+  embedding_dim: 1024
+  spk_embedding_dim: 192
+  num_codebooks: 32
+  num_phone_states: 6
+  amortization_divisor: 4
+  max_look_ahead: 5
+  # weights for look-ahead masks 1..5. A mask of `la` compounds into a receptive field of
+  # roughly 5 x la phonemes, so la=1 is the low-latency mode (5 phonemes of text) and
+  # la=5 the steady-state one (25). Both ends are weighted over the middle.
+  phone_la_weights: [0.25, 0.15, 0.15, 0.15, 0.30]
+  audio_window_size: 625
+  phone_window_size: 625
+  train_prompt_sink: true
+  # Depth transformer head: the first `mog_ar_levels` acoustic codebooks one by one with
+  # an AR head, then all remaining codebooks in a single Mixture of Gaussians step
+  dep_former_head: mog
+  mog_codebook_size: 2048
+  mog_latent_dim: 256
+  mog_num_components: 1024
+  mog_low_rank: 64
+  mog_num_layers: 3
+  mog_intermediate_dim: 4096
+  mog_min_log_std: -4.0
+  mog_label_smoothing: 0.01
+  mog_ar_levels: 3
+  # Latent input of the temporal transformer: the 28 codebooks of the MoG step reach it
+  # as a linear projection of their latent, the sum of their codebook vectors, in
+  # every sample.
+  mog_input_codebooks: 28
+  mog_input_prob: 1.0
+  # The acoustic prompt takes the projection too (the release reads the embeddings of
+  # all codebooks there), so codebooks 5-32 have no embeddings in the model: 58.8 M
+  # parameters less. Their padding and unknown tokens (the delay, the masked prompt of
+  # classifier-free guidance) have a vector each. false keeps the embeddings and reads
+  # them in the prompt.
+  mog_input_prompt: true
+  # The 80 languages, by the codes of the stores. Each has an embedding added to every
+  # phoneme embedding on the input of the phoneme transformer; token 0 is the unknown
+  # language, so a language is its place here plus one. Adding one to a trained model
+  # appends it.
+  languages: [
+    af, am, ar, as, az, ba, be, bg, bn, bs, ca, cmn, cs, cy, da, de, el, en, es, et, eu,
+    fa, fi, fr, ga, gn, gu, he, hi, hr, hu, hy, id, is, it, ja, ka, kk, kn, ko, ku, ky,
+    lt, lv, mi, mk, ml, mn, mr, ms, mt, nb, ne, nl, om, or, pa, pl, pt, ro, ru, sd, sk,
+    sl, sq, sr, sv, sw, ta, te, th, ti, tr, tt, ug, uk, ur, uz, vi, yue
+  ]

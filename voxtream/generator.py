@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Callable, Dict, Generator, Iterator
+from typing import Callable, Dict, Generator, Iterator, List, Tuple
 
 import numpy as np
 import torch
@@ -47,8 +47,13 @@ from voxtream.utils.generator.setup import (
     load_speaker_encoder,
 )
 from voxtream.utils.generator.text import (
+    LanguageFrontends,
+    Text,
+    plain_text,
     prepare_non_streaming_text,
     prepare_streaming_text,
+    resolve_language,
+    text_pieces,
 )
 from voxtream.utils.model import patch_kv_cache_for_cuda_graph
 from voxtream.utils.sidon_se import LazySidonSE
@@ -191,6 +196,9 @@ class SpeechGenerator:
             spk_enc=spk_enc,
             sidon_se=sidon_se,
             vad=vad,
+            frontends=LanguageFrontends(self.logger),
+            languages=tuple(self.model.config.languages or ()),
+            set_row_languages=self.model.set_row_languages,
         )
         self._autocast_ctx = autocast_ctx(device=device, dtype=dtype)
 
@@ -242,6 +250,12 @@ class SpeechGenerator:
         self._mimi_stream_ctx = None
         self._mimi_streaming_started = False
         self._mimi_decoder: MimiFrameDecoder | None = None
+
+    @property
+    def languages(self) -> List[str]:
+        """The languages of a multilingual model, by their codes; empty for a model of
+        English alone."""
+        return list(self.model.config.languages or [])
 
     def _ensure_mimi_streaming(self, batch_size: int = 1) -> None:
         """
@@ -295,7 +309,7 @@ class SpeechGenerator:
     def generate_stream(
         self,
         prompt_audio_path: Path,
-        text: str | Generator[str, None, None],
+        text: Text | Generator[str | Tuple[str, str], None, None],
         speaking_rate: Iterator[float] = None,
         enhance_prompt: bool = None,
         apply_vad: bool = None,
@@ -304,6 +318,7 @@ class SpeechGenerator:
         max_stream_lead_sec: float = None,
         prompt_encoding: tuple[torch.Tensor, torch.Tensor] = None,
         on_stage: Callable[[str], None] = None,
+        language: str = None,
     ) -> Generator[
         tuple[np.ndarray, float] | tuple[np.ndarray, float, Dict], None, None
     ]:
@@ -316,9 +331,10 @@ class SpeechGenerator:
         Mimi encoder, the speaker encoder, the phonemes of a text given whole
         (`STAGE_PHONEMES`) and the generation itself (`STAGE_GENERATION`).
 
-        A draw that opens with `start_retry_frames` of silence is abandoned and taken
-        again: the model sometimes parks the pointer on the first phoneme and renders
-        silence, and another draw of the same utterance comes out clean. Holding the
+        A draw that opens with `start_retry_frames` of silence, or ends before then
+        without a sound, is abandoned and taken again: the model sometimes parks the
+        pointer on the first phoneme and renders silence, and another draw of the same
+        utterance comes out clean. Holding the
         opening frames back costs the listener nothing, since silence carries nothing,
         and it is what makes the retry invisible: nothing audible has been handed over
         yet. The frames held back are also where the opening silence is trimmed, down to
@@ -331,7 +347,35 @@ class SpeechGenerator:
         Pacing: `max_stream_lead_sec` caps how far the audio may run ahead of the wall
         clock since the first frame, which bounds the latency of the speaking-rate
         control while a lead lost to a slow frame is won back at full speed.
+
+        `language` is the language of the text for a multilingual model, one of
+        `languages` ("de", "cmn"; a region is ignored, "pt-br" is "pt"); None is
+        English. It picks the front end that reads the text - English as the English
+        model reads it, any other language as the training data was read
+        (`LanguageFrontends`) - and the language embedding of the phonemes; the
+        unconditional row of classifier-free guidance takes the unknown language. The
+        prompt may be of any language: its text is not read, so a voice speaks a
+        language it was not recorded in. A model of English alone takes None or "en".
+
+        A text of a multilingual model may switch language: it is then given as its
+        pieces, each with its language, as `LanguageDetector.detect` finds them
+        (`LanguageDetection.spans`):
+
+            [("ru", "Мы идём на матч "), ("en", "Golden State Warriors"),
+             ("ru", ", а потом в "), ("es", "Puente de Vallecas"), ("ru", ".")]
+
+        A piece is read by the front end of its language and its phonemes take the
+        embedding of that language, where `language` gives the prompt and `[EOS]`
+        theirs. A chunk of a text stream may be such a piece as well. The model was
+        trained on utterances of one language each, so this is something it does
+        without having seen it.
         """
+        language = resolve_language(language, self.languages)
+        if isinstance(text, list):
+            # a piece of a language the model does not have: said before anything runs
+            text = text_pieces(text, language, self.languages)
+            if language is None:
+                text = plain_text(text)
         on_stage = _once_per_stage(on_stage)
         if prompt_encoding is None:
             prompt_encoding = self.encode_prompt(
@@ -352,9 +396,12 @@ class SpeechGenerator:
             on_stage=on_stage,
             return_progress=return_progress,
             max_stream_lead_sec=max_stream_lead_sec,
+            language=language,
         )
         budget = self.config.start_retry_frames
-        attempts = self.config.start_retry_attempts if isinstance(text, str) else 1
+        attempts = (
+            self.config.start_retry_attempts if isinstance(text, (str, list)) else 1
+        )
         if budget <= 0 or attempts <= 1:
             yield from once(text=text)
             return
@@ -365,7 +412,7 @@ class SpeechGenerator:
         for attempt in range(attempts):
             if attempt:
                 torch.manual_seed((base_seed + 1_000_003 * attempt) % (2**63 - 1))
-            opening, started, stalled = [], False, False
+            opening, started = [], False
             stream = once(text=text)
             for item in stream:
                 if started:
@@ -379,17 +426,20 @@ class SpeechGenerator:
                 elif len(opening) < budget:
                     opening.append(item)
                 else:
-                    stalled = True
                     stream.close()
                     break
-            if not stalled:
+            # a draw fails when it is still silent at the budget, and also when it ends
+            # before then without a sound (a short text); either way nothing has been
+            # handed over yet
+            if started:
                 return
             self.logger.debug(
                 "silent opening, redrawing (%d/%d)", attempt + 1, attempts
             )
-        # every draw stalled: repeat the first one and keep it, whatever it does. It is
+        # every draw failed: repeat the first one and keep it, whatever it does. It is
         # the draw the generator would have produced with no retry at all, so the worst
-        # case is today's behaviour rather than a stream cut off at the budget.
+        # case is today's behaviour rather than a stream cut off at the budget, or no
+        # audio at all.
         torch.manual_seed(base_seed)
         yield from once(text=text)
 
@@ -397,7 +447,7 @@ class SpeechGenerator:
     def _stream_once(
         self,
         prompt_audio_path: Path,
-        text: str | Generator[str, None, None],
+        text: Text | Generator[str | Tuple[str, str], None, None],
         speaking_rate: Iterator[float] = None,
         enhance_prompt: bool = None,
         apply_vad: bool = None,
@@ -406,6 +456,7 @@ class SpeechGenerator:
         max_stream_lead_sec: float = None,
         prompt_encoding: tuple[torch.Tensor, torch.Tensor] = None,
         on_stage: Callable[[str], None] = None,
+        language: str = None,
     ) -> Generator[
         tuple[np.ndarray, float] | tuple[np.ndarray, float, Dict], None, None
     ]:
@@ -440,13 +491,16 @@ class SpeechGenerator:
         phone_emb_indices = prompt_phone_tokens_to_embed
 
         self.model.reset_caches()
+        # the language of this stream: what reads its text and the embedding it gets
+        self.ctx.start_stream(language)
+        self.model.set_language(language)
         if self.config.phone_kv_cache:
             # the prompt rows are known before any text: encode them now, so the first
             # chunk of text only costs its own rows
             self.ctx.extract_phone_embeddings(prompt_phone_tokens)
         spk_embedding = self.model.spk_emb_proj(spk_embedding)
 
-        if isinstance(text, str):
+        if isinstance(text, (str, list)):
             if on_stage:
                 on_stage(STAGE_PHONEMES)
             phone_tokens, phone_emb, phone_seq_len = (
@@ -576,6 +630,11 @@ class SpeechGenerator:
                 )
                 gen_time = time.perf_counter() - start_time
                 generated_audio_frames += 1
+                # the hold of the last phoneme counts from the first sound
+                if frame_state.speech_onset_idx is None and frame_has_speech(
+                    audio_frame
+                ):
+                    frame_state.speech_onset_idx = idx
 
                 if max_stream_lead_sec is not None:
                     # Audio produced against the wall clock since the first frame.
@@ -625,13 +684,17 @@ class SpeechGenerator:
 
             if idx >= self.config.audio_delay_frames:
                 if return_progress:
-                    yield audio_frame, gen_time, progress_metadata(
-                        generated_audio_frames=generated_audio_frames,
-                        audio_frame_sec=audio_frame_sec,
-                        frame_state=frame_state,
-                        prompt_phone_end_idx=prompt_phone_end_idx,
-                        speaking_rate_enabled=speaking_rate is not None,
-                        speaking_rate_state=spk_rate_state,
+                    yield (
+                        audio_frame,
+                        gen_time,
+                        progress_metadata(
+                            generated_audio_frames=generated_audio_frames,
+                            audio_frame_sec=audio_frame_sec,
+                            frame_state=frame_state,
+                            prompt_phone_end_idx=prompt_phone_end_idx,
+                            speaking_rate_enabled=speaking_rate is not None,
+                            speaking_rate_state=spk_rate_state,
+                        ),
                     )
                 else:
                     yield audio_frame, gen_time

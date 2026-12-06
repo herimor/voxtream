@@ -1,4 +1,4 @@
-# VoXtream2.5 (train_v451): factored phoneme vocabulary, word-aligned crops of the
+# VoXtream2.5: factored phoneme vocabulary, word-aligned crops of the
 # Emilia and HiFiTTS-2 stores, hybrid AR + MoG depth transformer head, all trained from
 # scratch. See configs/train_voxtream2.1.yaml for the recipe of VoXtream2.1.
 hydra:

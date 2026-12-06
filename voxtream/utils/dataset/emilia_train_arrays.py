@@ -62,14 +62,12 @@ from voxtream.utils.dataset.parse_phoneme_alignment import loads
 from voxtream.utils.dataset.paths import alignment_path, check_protocol
 from voxtream.utils.dataset.phoneme_vocab import (
     EOW_SET,
-    NUM_STREAMS,
     PUNCT_PAD,
     TERMINAL_PUNCT_TOKENS,
     PhonemeVocab,
     punct_token,
 )
 from voxtream.utils.dataset.store import (
-    PHONE_STREAMS,
     WORD_ANY_PUNCT,
     WORD_TERMINAL_PUNCT,
     WORD_UTTERANCE_END,
@@ -307,9 +305,6 @@ def build_entry(
     if not words:
         return None
 
-    num_speech_frames = int(min(num_speech_frames, cfg.num_frames))
-    speech_end_ms = num_speech_frames * cfg.frame_ms
-
     # flatten to phonemes, carrying the word each one belongs to
     starts: List[int] = []
     owners: List[int] = []
@@ -322,8 +317,46 @@ def build_entry(
     if len(raw) < cfg.min_phonemes:
         return None
 
-    start_ms = np.asarray(starts, dtype=np.int64)
-    owner = np.asarray(owners, dtype=np.int64)
+    tokens = np.zeros((len(raw), vocab.num_streams), dtype=np.uint8)
+    for i, phoneme in enumerate(raw):
+        tokens[i] = vocab.row(phoneme)
+    return assemble_entry(
+        np.asarray(starts, dtype=np.int64),
+        np.asarray(owners, dtype=np.int64),
+        tokens,
+        np.array([w.start_ms for w in words], dtype=np.int64),
+        np.array([w.end_ms for w in words], dtype=np.int64),
+        np.array([w.punct for w in words], dtype=np.uint8),
+        np.array([w.utterance_end for w in words], dtype=bool),
+        num_speech_frames,
+        cfg,
+    )
+
+
+def assemble_entry(
+    start_ms: np.ndarray,
+    owner: np.ndarray,
+    tokens: np.ndarray,
+    word_start_ms: np.ndarray,
+    word_end_ms: np.ndarray,
+    punct: np.ndarray,
+    utterance_end: np.ndarray,
+    num_speech_frames: int,
+    cfg,
+) -> Optional[Entry]:
+    """
+    One entry out of its phonemes and words, already on the timeline of the entry.
+
+    `start_ms`, `owner` (the word of the phoneme) and `tokens` (its token on every
+    stream; punctuation and end of word are filled in here) are per phoneme;
+    `word_start_ms`, `word_end_ms`, `punct` (the punctuation token after the word) and
+    `utterance_end` are per word. `cfg` gives `frame_ms`, `num_frames` and
+    `min_phonemes`.
+    """
+    num_speech_frames = int(min(num_speech_frames, cfg.num_frames))
+    speech_end_ms = num_speech_frames * cfg.frame_ms
+    if len(start_ms) < cfg.min_phonemes:
+        return None
     # phonemes run until the next one begins: the first covers the leading silence, the
     # last covers the pause and the trimmed tail that close the recording. Words in the
     # alignment can overlap, so a phoneme has to beat every start before it, not just the
@@ -333,20 +366,18 @@ def build_entry(
     )
     if keep_time.sum() < cfg.min_phonemes:
         return None
-    start_ms, owner = start_ms[keep_time], owner[keep_time]
-    raw = [raw[i] for i in np.flatnonzero(keep_time)]
+    start_ms, owner, tokens = start_ms[keep_time], owner[keep_time], tokens[keep_time]
     bounds = np.r_[0, start_ms[1:], speech_end_ms]
 
     first, last = assign_frames(bounds, num_speech_frames, cfg.frame_ms)
     if (first < 0).any():  # a frame no phoneme reaches, i.e. a broken alignment
         return None
 
-    keep = drop_skipped(first, last, len(raw))
+    keep = drop_skipped(first, last, len(start_ms))
     new_index = np.cumsum(keep) - 1
     first, last = new_index[first], new_index[last]
     owner = owner[keep]
-    raw = [raw[i] for i in np.flatnonzero(keep)]
-    n_phonemes = len(raw)
+    tokens = np.array(tokens[keep], dtype=np.uint8)
 
     # the shift states are what gets stored, so derive the indices back out of them and
     # build everything else against those: whatever the dataloader reconstructs is then
@@ -357,14 +388,9 @@ def build_entry(
     state = state.astype(np.uint8)
     first, last = states_to_indices(state)
 
-    # five streams
-    tokens = np.zeros((n_phonemes, NUM_STREAMS), dtype=np.uint8)
-    for i, phoneme in enumerate(raw):
-        tokens[i, 0], tokens[i, 1], tokens[i, 2] = vocab.normalize(phoneme)
     # the last phoneme of a word carries its end mark and whatever follows it
     word_last = np.flatnonzero(np.r_[np.diff(owner) > 0, True])
     tokens[word_last, 4] = EOW_SET
-    punct = np.array([w.punct for w in words], dtype=np.uint8)
     tokens[word_last, 3] = punct[owner[word_last]]
 
     # word table: only the words a crop may start at, i.e. whose first phoneme opens a
@@ -390,10 +416,8 @@ def build_entry(
     # while the audio runs straight on into the next word.
     # counted in whole frames rather than milliseconds, so that a pause of n frames
     # really is n frames holding no speech: a word owns every frame its audio touches
-    all_first = np.array([w.start_ms for w in words], dtype=np.int64) // cfg.frame_ms
-    all_last = -(
-        -np.array([w.end_ms for w in words], dtype=np.int64) // cfg.frame_ms
-    )  # ceil
+    all_first = word_start_ms // cfg.frame_ms
+    all_last = -(-word_end_ms // cfg.frame_ms)  # ceil
     # words in the alignment can overlap and are not strictly ordered, so a gap is
     # measured against every word before and after it, not against its two neighbours:
     # the span between the latest end so far and the earliest start still to come is the
@@ -419,9 +443,7 @@ def build_entry(
     flags |= np.where(
         np.isin(w_punct, list(TERMINAL_PUNCT_TOKENS)), WORD_TERMINAL_PUNCT, 0
     ).astype(np.uint8)
-    flags |= np.where(
-        [words[w].utterance_end for w in present], WORD_UTTERANCE_END, 0
-    ).astype(np.uint8)
+    flags |= np.where(utterance_end[present], WORD_UTTERANCE_END, 0).astype(np.uint8)
 
     frame_state = np.zeros(cfg.num_frames, dtype=np.uint8)
     frame_state[:num_speech_frames] = state
@@ -584,6 +606,12 @@ def main() -> None:
         help="`{root: count}` of the normalized phoneme roots",
     )
     p.add_argument(
+        "--attributes-path",
+        help="the tones and marks of a vocabulary of many languages "
+        "(`valid_phoneme_attributes.json`); the phonemes are then split the extended "
+        "way, into seven streams",
+    )
+    p.add_argument(
         "-d",
         "--data-dir",
         required=True,
@@ -616,7 +644,10 @@ def main() -> None:
     )
     check_protocol(PATHS[0].as_py())
     SPK_EMB = np.load(args.spk_emb_path, mmap_mode="r")
-    VOCAB = PhonemeVocab.from_counts(Path(args.vocab_path))
+    VOCAB = PhonemeVocab.from_counts(
+        Path(args.vocab_path),
+        attributes=Path(args.attributes_path) if args.attributes_path else None,
+    )
     CFG = Settings(args, meta)
 
     n_clusters = min(len(CLUSTERS), args.limit or len(CLUSTERS))
@@ -630,7 +661,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     writers = {
         "phone_tokens": NpyWriter(
-            out_dir / "phone_tokens.values.npy", np.uint8, (PHONE_STREAMS,)
+            out_dir / "phone_tokens.values.npy", np.uint8, (VOCAB.num_streams,)
         ),
         "word_phone_start": NpyWriter(
             out_dir / "word_phone_start.values.npy", np.uint16
@@ -698,7 +729,7 @@ def main() -> None:
                 "mimi_tps": meta["mimi_tps"],
                 "sample_rate": CFG.sr,
                 "num_phonemes": n_phonemes,
-                "phone_streams": PHONE_STREAMS,
+                "phone_streams": VOCAB.num_streams,
                 "vocab_sizes": list(VOCAB.vocab_sizes),
                 "spk_emb_dim": int(SPK_EMB.shape[1]),
                 # the name only: a store is shared without the machine it was built on

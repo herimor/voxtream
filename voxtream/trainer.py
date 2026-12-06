@@ -100,6 +100,7 @@ class Trainer(L.LightningModule):
             spk_embeddings=batch.get("spk_embeddings"),
             depth_audio_tokens=batch.get("depth_audio_tokens"),
             punct_del_indices=batch.get("punct_del_indices"),
+            language_ids=batch.get("language_ids"),
         )
 
         # a crop rarely fills its window, and the entry it came from is padded with

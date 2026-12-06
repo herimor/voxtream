@@ -151,11 +151,17 @@ def update_indices_and_tokens(
         # enough to have rendered the release, take the step on the model's behalf. Both
         # guards matter: mid-stream the last row is simply the newest text, and forcing
         # the pointer off it would end generation in the middle of the utterance.
+        # The hold only counts once the utterance has sounded: the model spends the
+        # opening silence on the first phoneme, and in a text of one phoneme ("А?") that
+        # is the last one too, so a hold counted from the start ends generation before
+        # anything is said.
         text_ended = phone_seq_len <= max_phone_idx
+        hold = ctx.config.final_phone_hold_frames
         if (
             text_ended
             and start >= phone_seq_len - 1
-            and repeats >= ctx.config.final_phone_hold_frames
+            and repeats >= hold
+            and frame_state.spoken_for(idx, hold)
         ):
             start += 1
             state = (start, start + num_tokens)
@@ -215,6 +221,7 @@ def update_indices_and_tokens(
             state_counter=frame_state.state_counter,
             kicks=kicks,
             stall_anchor=stall_anchor,
+            speech_onset_idx=frame_state.speech_onset_idx,
         ),
     )
 
@@ -235,6 +242,7 @@ def restart_from_stall(frame_state: FrameState, ctx: GenerationContext) -> Frame
         state_counter={
             s: c for s, c in frame_state.state_counter.items() if s[0] < anchor
         },
+        speech_onset_idx=frame_state.speech_onset_idx,
     )
 
 

@@ -4,11 +4,13 @@ import random
 import time
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Dict, Generator
+from typing import Dict, Generator, List, Optional, Sequence, Tuple
 
 import nltk
 import numpy as np
 import torch
+
+from voxtream.resources import find_file
 
 MAX_CPU_THREADS = 8
 
@@ -26,34 +28,46 @@ def set_seed(seed: int = 42):
 
 
 def text_generator(
-    text: str, window_size: int = 1, delay_ms: int = None
-) -> Generator[str | None, None, None]:
-    words = text.split()
+    text: str | Sequence[Tuple[Optional[str], str]],
+    window_size: int = 1,
+    delay_ms: int = None,
+) -> Generator[str | Tuple[str, str] | None, None, None]:
+    """
+    A text as a stream of chunks of `window_size` words, one every `delay_ms` (None
+    while the next one is not due). A text in pieces of their languages
+    (`text_pieces`) gives every chunk as a piece: `(language, words)`, the words of one
+    piece.
+    """
     assert window_size >= 1, "window_size must be at least 1"
+    pieces = [(None, text)] if isinstance(text, str) else text
+    chunks: List[str | Tuple[str, str]] = []
+    for language, piece in pieces:
+        words = piece.split()
+        for i in range(0, len(words), window_size):
+            chunk = " ".join(words[i : i + window_size])
+            chunks.append(chunk if language is None else (language, chunk))
 
     if delay_ms is None or delay_ms <= 0:
-        for i in range(0, len(words), window_size):
-            window_words = words[i : i + window_size]
-            yield " ".join(window_words)
+        yield from chunks
         return
 
     delay_ns = delay_ms * 1_000_000
     next_ready_ns = time.monotonic_ns()
     i = 0
-    total = len(words)
-    while i < total:
+    while i < len(chunks):
         now_ns = time.monotonic_ns()
         if i > 0 and now_ns < next_ready_ns:
             yield None
             continue
-        window_words = words[i : i + window_size]
-        i += window_size
-        yield " ".join(window_words)
+        yield chunks[i]
+        i += 1
         next_ready_ns = now_ns + delay_ns
 
 
 def existing_file(path_str: str) -> Path:
-    path = Path(path_str)
+    """A path of the command line: as given, else the file of the repository it names
+    (`voxtream.resources`), so the defaults work outside a checkout too."""
+    path = find_file(path_str)
     if not path.exists():
         raise argparse.ArgumentTypeError(f"File not found: {path}")
     return path

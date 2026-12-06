@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import hydra
@@ -39,6 +40,13 @@ def main(cfg: DictConfig) -> None:
         base_dir = cfg.dataset_base_dir
     else:
         base_dir = snapshot_download(cfg.dataset_repo, repo_type="dataset")
+
+    # Phoneme vocabulary of the model, for inference (`phoneme_vocab_path` of the
+    # generator config): the one the stores are read with, when the config names it
+    if cfg.dataset.get("phoneme_vocab") is not None:
+        shutil.copyfile(
+            Path(base_dir) / cfg.dataset.phoneme_vocab, f"{log_dir}/phoneme_vocab.json"
+        )
 
     dataset_params = OmegaConf.to_container(cfg.dataset, resolve=True)
     train_dataset = DATASET_POOL[dataset_params.pop("name")](

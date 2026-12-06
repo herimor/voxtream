@@ -36,7 +36,7 @@ The utterances of a cluster are ordered by file name. Outputs, in `--output-dir`
 Example (first 10k speaker labels, to tune the thresholds):
     python -m voxtream.utils.dataset.emilia_speaker_clusters \
         -m emilia/metadata.parquet -e emilia/spk_emb.npy \
-        -o /tmp/clusters_test --limit 10000
+        -o emilia/clusters_10k --limit 10000
 
 Example (whole protocol, sentence and alignment filters):
     python -m voxtream.utils.dataset.emilia_speaker_clusters \

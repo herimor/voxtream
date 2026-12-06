@@ -3,18 +3,18 @@ requires = ["setuptools>=70", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-license-files = ["LICENSE"]
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 
 [project]
 name = "voxtream"
-version = "0.2.7"
+version = "0.3.0"
 description = "Full-Stream Zero-shot TTS model with Extremely Low Latency and Speaking-rate Control"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
   { name = "Nikita Torgashov", email = "torgaschov.nikita@gmail.com" }
 ]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 keywords = [
   "text-to-speech",
   "streaming",
@@ -63,7 +63,21 @@ dependencies = [
   "pandas>=2.3",
   "tqdm>=4.67",
   "llama-cpp-python>=0.3.16",
-  "gguf>=0.17"
+  "gguf>=0.17",
+  "onnxruntime>=1.20",
+  # the text front ends of the languages other than English
+  # (voxtream/utils/text/g2p_frontends.py), and Russian stress
+  "espeakng-loader>=0.2.4",
+  "pypinyin>=0.54",
+  "jieba>=0.42",
+  "pyopenjtalk-plus>=0.4.1",
+  "ToJyutping>=3.2",
+  "pycantonese>=3.4",
+  "pythainlp>=5.0",
+  "renikud-onnx>=0.1.1",
+  "epitran>=1.25",
+  "catt-tashkeel-cpu==1.0.2",
+  "ruaccent==1.5.8.3"
 ]
 
 [project.optional-dependencies]
@@ -77,6 +91,7 @@ Source = "https://github.com/herimor/voxtream"
 [project.scripts]
 voxtream = "voxtream.run:main"
 voxtream-app = "voxtream.app:main"
+voxtream2-app = "voxtream.app_voxtream2:main"
 voxtream-benchmark = "voxtream.benchmark:main"
 voxtream-convert-gguf = "voxtream.utils.gguf.convert:main"
 voxtream-server = "voxtream.server:main"
@@ -99,12 +114,15 @@ combine_as_imports = true
 filterwarnings = [
   # gradio 4.44 imports multipart under its deprecated name
   "ignore:Please use `import python_multipart` instead.:PendingDeprecationWarning",
+  # jieba imports pkg_resources
+  "ignore:pkg_resources is deprecated as an API:UserWarning",
 ]
 
 [tool.ruff]
 line-length = 88
 lint.select = ["E", "F", "W", "C90", "B", "I"]
-lint.ignore = ["E501", "E402", "C901"]
+# B905 (zip without strict=) applies from Python 3.10, which requires-python names
+lint.ignore = ["E501", "E402", "C901", "B905"]
 lint.isort.combine-as-imports = true
 
 [tool.mypy]

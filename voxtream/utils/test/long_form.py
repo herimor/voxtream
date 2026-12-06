@@ -7,8 +7,12 @@ WER: the Whisper transcript (the long-form decoding of `asr.py`), its words time
 by CTC forced alignment on the generated audio (torchaudio MMS_FA), edit-distance
 aligned to the target text; an error lands in the window of its hypothesis word, a
 deletion between the neighbouring hypothesis words. The window WER pools reference
-words and errors over all files. SPK-SIM: cosine similarity of the WavLM-ECAPA
-embedding of a window to that of the prompt. UTMOS: on the window.
+words and errors over all files. SPK-SIM: cosine similarity of the speaker embedding
+of a window to that of the prompt, with WavLM-ECAPA or, as the paper, the SpeechBrain
+ECAPA-TDNN (`--spk-model speechbrain-ecapa`); `--spk-window 15` scores it on 15 s
+windows, a segment of a table holding the mean of those in it (the paper's ground
+truth is reproduced within 0.006 per 30 s segment with 15 s windows). UTMOS: on the
+window.
 
 Everything is cached per file in the output directory, so the script can run while
 files are still being generated and only scores the new ones on the next run. It also
@@ -20,6 +24,7 @@ import json
 import re
 import time
 from pathlib import Path
+from typing import Callable, Optional
 
 import jiwer
 import librosa
@@ -43,6 +48,8 @@ from voxtream.utils.text.number_norm import normalize_numbers
 SR = 16000
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 ECAPA_CKPT = PROJECT_ROOT / "wavlm-large/wavlm_large_finetune.pth"
+SPEECHBRAIN_ECAPA = "speechbrain/spkrec-ecapa-voxceleb"
+SPK_MODELS = ("wavlm-ecapa", "speechbrain-ecapa")
 
 
 class WordAligner:
@@ -139,10 +146,66 @@ def spk_embedding(model, audio: np.ndarray, device: str) -> np.ndarray:
     return emb / np.linalg.norm(emb)
 
 
+def init_spk_model(name: str, device: str) -> Callable[[np.ndarray], np.ndarray]:
+    """The unit-norm speaker embedding of 16 kHz audio with the model `name`."""
+    if name == "wavlm-ecapa":
+        model = init_ecapa(str(ECAPA_CKPT), device)
+        return lambda audio: spk_embedding(model, audio, device)
+    if name == "speechbrain-ecapa":
+        # the plain ECAPA-TDNN of Lim et al.
+        from speechbrain.inference.speaker import EncoderClassifier
+
+        sb_model = EncoderClassifier.from_hparams(
+            source=SPEECHBRAIN_ECAPA,
+            savedir=str(Path.home() / ".cache/speechbrain" / SPEECHBRAIN_ECAPA),
+            run_opts={"device": device},
+        )
+
+        @torch.no_grad()
+        def embed(audio: np.ndarray) -> np.ndarray:
+            x = torch.from_numpy(audio).unsqueeze(0).to(device)
+            emb = sb_model.encode_batch(x).squeeze().float().cpu().numpy()
+            return emb / np.linalg.norm(emb)
+
+        return embed
+    raise ValueError(f"unknown speaker model {name}, expected one of {SPK_MODELS}")
+
+
 @torch.no_grad()
 def utmos_score(model, audio: np.ndarray, device: str) -> float:
     x = torch.from_numpy(audio).unsqueeze(0).to(device)
     return float(model(x, SR).cpu().numpy()[0])
+
+
+def chunks(audio: np.ndarray, window: float):
+    """The consecutive windows of `window` seconds of `audio`, the last one shorter."""
+    for w in range(int(np.ceil(len(audio) / SR / window))):
+        yield w, audio[int(w * window * SR) : int((w + 1) * window * SR)]
+
+
+def spk_segments(spk: pd.DataFrame, window: float) -> pd.DataFrame:
+    """
+    The speaker windows `spk` (path, start, audio_sec, spk_sim) over segments of
+    `window` seconds: a row for each segment a window overlaps, weighted by the part of
+    the window inside it. A window nested in a segment has weight 1.
+    """
+    out = []
+    for r in spk.dropna(subset=["spk_sim"]).itertuples():
+        end = r.start + r.audio_sec
+        for seg in range(int(r.start // window), int(np.ceil(end / window))):
+            overlap = min(end, (seg + 1) * window) - max(r.start, seg * window)
+            if overlap > 0:
+                out.append((r.path, seg, overlap / r.audio_sec, r.spk_sim))
+    return pd.DataFrame(out, columns=["path", "window", "weight", "spk_sim"])
+
+
+def weighted_spk(seg: pd.DataFrame) -> float:
+    return float((seg.weight * seg.spk_sim).sum() / seg.weight.sum())
+
+
+def load_cache(path: Path) -> dict:
+    """A score cache of earlier runs, empty when there is none."""
+    return json.loads(path.read_text()) if path.exists() else {}
 
 
 def segment_label(w: int, window: float) -> str:
@@ -170,10 +233,21 @@ def main(
     file_ext: str = "flac",
     asr_model_name: str = "openai/whisper-large-v3",
     min_window_sec: float = 2.0,
+    spk_model: str = "wavlm-ecapa",
+    spk_window: Optional[float] = None,
+    settle_sec: float = 30.0,
 ):
+    """
+    `spk_window`: the window of SPK-SIM, in seconds; a segment of a table then has the
+    mean SPK-SIM of the windows in it (overlap-weighted when they do not nest). None:
+    SPK-SIM on the windows of the table, as UTMOS.
+    """
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    windows = [float(w) for w in windows]
+    spk_window = float(spk_window) if spk_window else None
+    spk_windows = [spk_window] if spk_window else windows
     protocol = pd.read_csv(meta)
-    rows = ready_files(protocol, dataset_dir, file_ext)
+    rows = ready_files(protocol, dataset_dir, file_ext, settle_sec)
     print(f"{len(rows)} of {len(protocol)} files ready")
     if not rows:
         return
@@ -288,14 +362,27 @@ def main(
     files = pd.DataFrame(files).set_index("path")
     events.to_csv(dataset_dir / "long_form_words.csv", index=False)
 
-    # --- speaker similarity and UTMOS per window, cached per file ----------------------
-    score_path = dataset_dir / "long_form_scores.json"
-    scores = json.loads(score_path.read_text()) if score_path.exists() else {}
+    # --- UTMOS and speaker similarity per window, cached per file ----------------------
+    # one cache for UTMOS and one for each speaker model
+    utmos_path = dataset_dir / "long_form_utmos.json"
+    spk_path = dataset_dir / f"long_form_spk_{spk_model}.json"
+    utmos_cache = load_cache(utmos_path)
+    spk_cache = load_cache(spk_path)
+
+    def missing(row, cache, wins):
+        return [w for w in wins if f"{row.path}|{w}" not in cache]
+
     todo = [
-        row for row in rows if any(f"{row.path}|{w}" not in scores for w in windows)
+        row
+        for row in rows
+        if missing(row, utmos_cache, windows) or missing(row, spk_cache, spk_windows)
     ]
     if todo:
-        ecapa = init_ecapa(str(ECAPA_CKPT), device)
+        embed = (
+            init_spk_model(spk_model, device)
+            if any(missing(row, spk_cache, spk_windows) for row in todo)
+            else None
+        )
         utmos = (
             torch.hub.load(
                 "tarepan/SpeechMOS:v1.2.0",
@@ -305,34 +392,43 @@ def main(
             )
             .to(device)
             .eval()
+            if any(missing(row, utmos_cache, windows) for row in todo)
+            else None
         )
         for row in tqdm(todo, desc="Scoring windows"):
             audio, _ = librosa.load(
                 (dataset_dir / row.path).with_suffix(f".{file_ext}"), sr=SR
             )
-            prompt, _ = librosa.load(
-                (reference_dir / row.file_name).with_suffix(f".{file_ext}"), sr=SR
-            )
-            prompt_emb = spk_embedding(ecapa, prompt, device)
-            duration = len(audio) / SR
-            for window in windows:
-                key = f"{row.path}|{window}"
-                if key in scores:
-                    continue
-                recs, embs = [], []
-                for w in range(int(np.ceil(duration / window))):
-                    chunk = audio[int(w * window * SR) : int((w + 1) * window * SR)]
-                    rec = dict(
-                        window=w, audio_sec=len(chunk) / SR, spk_sim=None, utmos=None
+            for window in missing(row, utmos_cache, windows):
+                utmos_cache[f"{row.path}|{window}"] = [
+                    dict(
+                        window=w,
+                        audio_sec=len(chunk) / SR,
+                        utmos=(
+                            utmos_score(utmos, chunk, device)
+                            if len(chunk) >= min_window_sec * SR
+                            else None
+                        ),
                     )
+                    for w, chunk in chunks(audio, window)
+                ]
+            spk_todo = missing(row, spk_cache, spk_windows)
+            if spk_todo:
+                prompt, _ = librosa.load(
+                    (reference_dir / row.file_name).with_suffix(f".{file_ext}"), sr=SR
+                )
+                prompt_emb = embed(prompt)
+            for window in spk_todo:
+                recs, embs = [], []
+                for w, chunk in chunks(audio, window):
+                    rec = dict(window=w, audio_sec=len(chunk) / SR, spk_sim=None)
                     if len(chunk) >= min_window_sec * SR:
-                        emb = spk_embedding(ecapa, chunk, device)
+                        emb = embed(chunk)
                         embs.append(emb)
                         rec["spk_sim"] = float(prompt_emb @ emb)
-                        rec["utmos"] = utmos_score(utmos, chunk, device)
                     recs.append(rec)
                 mean_emb = np.mean(embs, axis=0) if embs else None
-                scores[key] = dict(
+                spk_cache[f"{row.path}|{window}"] = dict(
                     windows=recs,
                     file_spk_sim=(
                         float(prompt_emb @ (mean_emb / np.linalg.norm(mean_emb)))
@@ -340,17 +436,45 @@ def main(
                         else None
                     ),
                 )
-            score_path.write_text(json.dumps(scores))
-        del ecapa, utmos
+            utmos_path.write_text(json.dumps(utmos_cache))
+            spk_path.write_text(json.dumps(spk_cache))
+        del embed, utmos
         torch.cuda.empty_cache()
 
     # --- tables --------------------------------------------------------------------
+    spk_df = pd.DataFrame(
+        [
+            dict(
+                path=row.path,
+                window_sec=window,
+                window=r["window"],
+                start=r["window"] * window,
+                audio_sec=r["audio_sec"],
+                spk_sim=np.nan if r["spk_sim"] is None else r["spk_sim"],
+            )
+            for row in rows
+            for window in spk_windows
+            for r in spk_cache[f"{row.path}|{window}"]["windows"]
+        ]
+    )
+    spk_df.to_csv(dataset_dir / "long_form_spk_windows.csv", index=False)
+    # the speaker windows over the segments of each table
+    spk_seg = {
+        window: spk_segments(
+            spk_df[spk_df.window_sec == (spk_window or window)], window
+        )
+        for window in windows
+    }
+    file_seg_spk = {
+        window: {k: weighted_spk(g) for k, g in seg.groupby(["path", "window"])}
+        for window, seg in spk_seg.items()
+    }
+
     rows_out = []
     for row in rows:
+        ev = events[events.path == row.path] if len(events) else events
         for window in windows:
-            rec = scores[f"{row.path}|{window}"]
-            ev = events[events.path == row.path] if len(events) else events
-            for r in rec["windows"]:
+            for r in utmos_cache[f"{row.path}|{window}"]:
                 w = r["window"]
                 e = ev[(ev.t // window) == w] if len(ev) else ev
                 rows_out.append(
@@ -364,44 +488,57 @@ def main(
                         n_sub=int((e.kind == "sub").sum()) if len(e) else 0,
                         n_del=int((e.kind == "del").sum()) if len(e) else 0,
                         n_ins=int((e.kind == "ins").sum()) if len(e) else 0,
-                        spk_sim=np.nan if r["spk_sim"] is None else r["spk_sim"],
+                        spk_sim=file_seg_spk[window].get((row.path, w), np.nan),
                         utmos=np.nan if r["utmos"] is None else r["utmos"],
                     )
                 )
-            if window == windows[0]:
-                files.loc[row.path, "spk_sim"] = rec["file_spk_sim"]
-                files.loc[row.path, "utmos"] = np.nanmean(
-                    [r["utmos"] for r in rec["windows"] if r["utmos"] is not None]
-                    or [np.nan]
-                )
+        files.loc[row.path, "spk_sim"] = spk_cache[f"{row.path}|{spk_windows[0]}"][
+            "file_spk_sim"
+        ]
+        files.loc[row.path, "utmos"] = np.nanmean(
+            [
+                r["utmos"]
+                for r in utmos_cache[f"{row.path}|{windows[0]}"]
+                if r["utmos"] is not None
+            ]
+            or [np.nan]
+        )
     win_df = pd.DataFrame(rows_out)
     win_df.to_csv(dataset_dir / "long_form_windows.csv", index=False)
     files.to_csv(dataset_dir / "long_form_files.csv")
 
+    spk_desc = (
+        f"{int(spk_window)} s windows, a segment the mean of the windows in it"
+        if spk_window
+        else "the windows of each table"
+    )
     lines = [
         f"files: {len(files)} of {len(protocol)}, generated {files.gen_duration.sum() / 3600:.2f} h "
         f"(target {files.target_duration.sum() / 3600:.2f} h), "
         f"mean gen/target duration {np.nanmean(files.gen_duration / files.target_duration):.3f}",
+        f"SPK-SIM: {spk_model} cosine to the prompt on {spk_desc}",
         wer_txt.replace("\n", "  "),
         f"file-level: WER-norm {100 * files.n_err.sum() / files.n_ref.sum():.2f}% (pooled); "
         f"SPK-SIM {files.spk_sim.mean():.3f} (mean window embedding); UTMOS {files.utmos.mean():.2f} (mean of windows)",
     ]
     for window in windows:
         r = win_df[win_df.window_sec == window]
+        seg = spk_seg[window]
         lines.append(f"\nper {int(window)} s segment of generated audio:")
         lines.append(
             f"{'segment':>10} {'files':>6} {'ref words':>10} {'WER%':>7} {'SPK-SIM':>8} {'UTMOS':>6}"
         )
         for w, g in r.groupby("window"):
+            s = seg[seg.window == w]
             lines.append(
                 f"{segment_label(w, window):>10} {len(g):>6} {int(g.n_ref.sum()):>10} "
                 f"{100 * g.n_err.sum() / max(g.n_ref.sum(), 1):>7.2f} "
-                f"{g.spk_sim.mean():>8.3f} {g.utmos.mean():>6.2f}"
+                f"{weighted_spk(s) if len(s) else np.nan:>8.3f} {g.utmos.mean():>6.2f}"
             )
         lines.append(
             f"{'overall':>10} {len(files):>6} {int(r.n_ref.sum()):>10} "
             f"{100 * r.n_err.sum() / max(r.n_ref.sum(), 1):>7.2f} "
-            f"{r.spk_sim.mean():>8.3f} {r.utmos.mean():>6.2f}"
+            f"{weighted_spk(seg) if len(seg) else np.nan:>8.3f} {r.utmos.mean():>6.2f}"
         )
     result = "\n".join(lines)
     print(result)
@@ -421,6 +558,28 @@ if __name__ == "__main__":
     )
     parser.add_argument("-w", "--windows", type=float, nargs="+", default=[30.0, 10.0])
     parser.add_argument("-e", "--file-ext", type=str, default="flac")
+    parser.add_argument(
+        "-spk",
+        "--spk-model",
+        type=str,
+        choices=SPK_MODELS,
+        default="wavlm-ecapa",
+        help="Speaker model of SPK-SIM (speechbrain-ecapa: the plain ECAPA-TDNN of "
+        "Lim et al.)",
+    )
+    parser.add_argument(
+        "-sw",
+        "--spk-window",
+        type=float,
+        default=None,
+        help="Window of SPK-SIM in seconds (default: the windows of -w)",
+    )
+    parser.add_argument(
+        "--settle-sec",
+        type=float,
+        default=30.0,
+        help="Leave out files written less than this many seconds ago",
+    )
     args = parser.parse_args()
     set_seed()
     main(
@@ -429,4 +588,7 @@ if __name__ == "__main__":
         reference_dir=Path(args.reference_dir),
         windows=args.windows,
         file_ext=args.file_ext,
+        spk_model=args.spk_model,
+        spk_window=args.spk_window,
+        settle_sec=args.settle_sec,
     )

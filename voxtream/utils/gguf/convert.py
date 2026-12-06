@@ -21,6 +21,12 @@ PyTorch copies of the converted stacks are dropped once they are swapped out.
 
 The projection matrices are written in ``q8_0`` (int8: blocks of 32 weights sharing
 one fp16 scale); norm scales and RoPE factors stay fp32.
+
+The weights the GGUF files leave to PyTorch are also written on their own
+(``model_cpu.safetensors``, named in the manifest), so the CPU generator does not
+download the converted stacks twice. In that file the two lookup tables of the MoG
+head, ``proj_mus`` and ``low_mat``, are in q8_0 as well: sampling reads one component
+of each a frame (``MoGHead.use_q8_tables``).
 """
 
 from __future__ import annotations
@@ -39,6 +45,9 @@ QUANT = "q8_0"
 MANIFEST_NAME = "voxtream_gguf.json"
 FILES_KEY = "files"
 STACKS_KEY = "stacks"
+# file of the weights the GGUF files do not hold, see `cpu_state_dict`
+CPU_WEIGHTS_KEY = "cpu_weights"
+CPU_WEIGHTS_NAME = "model_cpu.safetensors"
 
 # A vocab is structurally required by llama.cpp even though the stacks have no
 # embedding layer: embeddings go in and come out.
@@ -562,12 +571,83 @@ def write_stacks(
     return paths
 
 
-def write_manifest(out_dir: Path, specs: Dict[str, object], paths) -> Path:
+def converted_prefixes(specs: Dict[str, object]) -> tuple:
+    """Prefixes of the weights of the model the GGUF files hold (with their dots)."""
+    prefixes = []
+    for spec in specs.values():
+        if spec.source != "model":
+            continue
+        prefixes.append(f"{spec.prefix}.")
+        if getattr(spec, "output_head", None):
+            prefixes.append(f"{spec.output_head}.")
+    return tuple(prefixes)
+
+
+def cpu_state_dict(state_dict: dict, specs: Dict[str, object], bf16: bool = False):
+    """The weights of the model the GGUF files do not hold, those the CPU generator
+    loads into PyTorch: the lookup tables of the MoG head in q8_0 (the buffers of
+    `MoGHead.use_q8_tables`; in float when their rows do not split into q8_0
+    blocks), the rest as it is, or with `bf16` its matrices in
+    bfloat16 (as `export_model --bf16` writes them).
+    """
+    import torch
+
+    from voxtream.utils.mog import MOG_Q8_TABLES, Q8_BLOCK, q8_0_quantize
+
+    prefixes = converted_prefixes(specs)
+    out = {}
+    for name, tensor in state_dict.items():
+        if name.startswith(prefixes):
+            continue
+        if bf16 and tensor.is_floating_point() and tensor.dim() >= 2:
+            tensor = tensor.to(torch.bfloat16)
+        out[name] = tensor.contiguous()
+
+    low_mat = out.get("mog_head.low_mat")
+    proj_mus = out.get("mog_head.proj_mus.weight")
+    # q8_0 blocks run along the rows of both tables: the low rank and the hidden size
+    if (
+        low_mat is not None
+        and low_mat.size(-1) % Q8_BLOCK == 0
+        and proj_mus.size(-1) % Q8_BLOCK == 0
+    ):
+        low_mat = state_dict["mog_head.low_mat"]
+        num_components, _, low_rank = low_mat.shape
+        tables = {
+            "proj_mus": state_dict["mog_head.proj_mus.weight"].unflatten(
+                0, (num_components, low_rank)
+            ),
+            "low_mat": low_mat,
+        }
+        assert set(tables) == set(MOG_Q8_TABLES)
+        del out["mog_head.proj_mus.weight"], out["mog_head.low_mat"]
+        for table, weight in tables.items():
+            values, scale = q8_0_quantize(weight)
+            out[f"mog_head.{table}_q8"] = values.contiguous()
+            out[f"mog_head.{table}_q8_scale"] = scale.contiguous()
+    return out
+
+
+def write_cpu_weights(
+    state_dict: dict, specs: Dict[str, object], out_dir: Path, bf16: bool = False
+) -> Path:
+    from safetensors.torch import save_file
+
+    path = Path(out_dir) / CPU_WEIGHTS_NAME
+    save_file(cpu_state_dict(state_dict, specs, bf16), str(path), {"format": "pt"})
+    return path
+
+
+def write_manifest(
+    out_dir: Path, specs: Dict[str, object], paths, cpu_weights: Path = None
+) -> Path:
     manifest_path = out_dir / MANIFEST_NAME
     manifest = {
         FILES_KEY: {name: path.name for name, path in paths.items()},
         STACKS_KEY: {name: asdict(spec) for name, spec in specs.items()},
     }
+    if cpu_weights is not None:
+        manifest[CPU_WEIGHTS_KEY] = Path(cpu_weights).name
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True))
     return manifest_path
 
@@ -587,7 +667,9 @@ def load_manifest(gguf_dir: Path) -> dict:
     return manifest
 
 
-def convert_model(model, state_dict, out_dir: Path, mimi=None) -> Dict[str, Path]:
+def convert_model(
+    model, state_dict, out_dir: Path, mimi=None, cpu_weights: bool = True, bf16=False
+) -> Dict[str, Path]:
     """Write the GGUF files of every stack of ``model``.
 
     Args:
@@ -596,9 +678,12 @@ def convert_model(model, state_dict, out_dir: Path, mimi=None) -> Dict[str, Path
         state_dict: its weights (``load_model_weights``)
         mimi: a loaded moshi ``MimiModel`` whose decoder transformer is converted
             as well (its other parts stay in PyTorch and load from the Hub)
+        cpu_weights: also write the weights the GGUF files leave to PyTorch
+            (`CPU_WEIGHTS_NAME`, see `cpu_state_dict`)
+        bf16: the matrices of that file in bfloat16
 
     Returns:
-        {stack name: path}
+        {stack name: path}, with the CPU weights under `CPU_WEIGHTS_KEY`
     """
     specs = model_specs(model)
     state_dicts = {"model": state_dict}
@@ -608,7 +693,12 @@ def convert_model(model, state_dict, out_dir: Path, mimi=None) -> Dict[str, Path
         state_dicts["mimi"] = {k: v for k, v in mimi.state_dict().items()}
     out_dir = Path(out_dir)
     paths = write_stacks(specs, state_dicts, out_dir)
-    write_manifest(out_dir, specs, paths)
+    cpu_path = None
+    if cpu_weights:
+        cpu_path = write_cpu_weights(state_dict, specs, out_dir, bf16=bf16)
+    write_manifest(out_dir, specs, paths, cpu_weights=cpu_path)
+    if cpu_path is not None:
+        paths = {**paths, CPU_WEIGHTS_KEY: cpu_path}
     return paths
 
 
@@ -650,6 +740,18 @@ def main() -> None:
         help="Leave the decoder transformer of Mimi in PyTorch",
     )
     parser.add_argument(
+        "--no-cpu-weights",
+        action="store_true",
+        help=f"Do not write {CPU_WEIGHTS_NAME}, the weights the GGUF files leave to "
+        "PyTorch; the CPU generator then loads the full model weights",
+    )
+    parser.add_argument(
+        "--bf16",
+        action="store_true",
+        help=f"Matrices of {CPU_WEIGHTS_NAME} in bfloat16, as `export_model --bf16` "
+        "writes model.safetensors; convert from the float32 weights",
+    )
+    parser.add_argument(
         "--threads",
         type=int,
         default=8,
@@ -677,7 +779,14 @@ def main() -> None:
 
         mimi = load_mimi_model(config, "cpu", torch.float32, config.num_codebooks)
 
-    paths = convert_model(model, state_dict, out_dir, mimi=mimi)
+    paths = convert_model(
+        model,
+        state_dict,
+        out_dir,
+        mimi=mimi,
+        cpu_weights=not args.no_cpu_weights,
+        bf16=args.bf16,
+    )
     for name, path in paths.items():
         print(f"{name}: {path} ({path.stat().st_size / 1e6:.1f} MB)")
 

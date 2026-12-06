@@ -41,6 +41,8 @@ import numpy as np
 import torch
 
 from voxtream.utils.gguf.convert import (
+    CPU_WEIGHTS_KEY,
+    CPU_WEIGHTS_NAME,
     FILES_KEY,
     MANIFEST_NAME,
     QUANT,
@@ -609,8 +611,8 @@ def _assert_sink(
 def resolve_gguf_dir(config, gguf_dir=None) -> Path:
     """
     The directory of the GGUF files: an explicit one, else ``config.gguf_dir``, else
-    the model repo (``config.model_repo``), whose manifest and GGUF files are
-    downloaded unless it is a local directory.
+    the model repo (``config.model_repo``), whose manifest, GGUF files and CPU
+    weights (``cpu_weights_path``) are downloaded unless it is a local directory.
     """
     gguf_dir = gguf_dir or config.gguf_dir
     if gguf_dir is not None:
@@ -622,10 +624,19 @@ def resolve_gguf_dir(config, gguf_dir=None) -> Path:
     return Path(
         snapshot_download(
             config.model_repo,
-            allow_patterns=[MANIFEST_NAME, f"*-{QUANT}.gguf"],
+            allow_patterns=[MANIFEST_NAME, f"*-{QUANT}.gguf", CPU_WEIGHTS_NAME],
             token=config.hf_token,
         )
     )
+
+
+def cpu_weights_path(gguf_dir: Path) -> Optional[Path]:
+    """The weights the GGUF files of `gguf_dir` leave to PyTorch, None when the
+    conversion wrote none (then the full model weights are loaded)."""
+    name = load_manifest(gguf_dir).get(CPU_WEIGHTS_KEY)
+    if name is None or not (Path(gguf_dir) / name).exists():
+        return None
+    return Path(gguf_dir) / name
 
 
 def _replace_module(parent, name: str, backend) -> None:

@@ -145,7 +145,8 @@ def test_flat_model():
 
 def test_flat_pointer_steps_off_the_end():
     """A state held `final_phone_hold_frames` times from the second-to-last phoneme on
-    is left on the model's behalf, and generation ends on `sil`."""
+    is left on the model's behalf, and generation ends on `sil`. (The utterance has
+    sounded long before; a silent one is in test_short_text_end.py.)"""
     from voxtream.utils.generator.context import FrameState
 
     config = SimpleNamespace(
@@ -160,6 +161,7 @@ def test_flat_pointer_steps_off_the_end():
         phone_emb_max_idx=8,
         eos_idx=100,
         state_counter={},
+        speech_onset_idx=-50,
     )
     frame = torch.zeros(1, 4, dtype=torch.long)
     hold = torch.tensor(0)
