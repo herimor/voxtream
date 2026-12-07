@@ -1,6 +1,6 @@
 # VoXtream: Streaming Multilingual TTS with Dynamic Speaking-Rate Control
 
-- **VoXtream3**: [Demo](https://huggingface.co/spaces/herimor/voxtream3) · Paper (coming soon) · [Model](https://huggingface.co/herimor/voxtream3)
+- **VoXtream3**: [Demo](https://huggingface.co/spaces/herimor/voxtream3) · [Paper](https://arxiv.org/pdf/2612.07804) · [Model](https://huggingface.co/herimor/voxtream3)
 - **VoXtream2**: [Demo](https://huggingface.co/spaces/herimor/voxtream2.5-q8) · [Paper](https://arxiv.org/abs/2603.13518) · Models: [2](https://huggingface.co/herimor/voxtream2), [2.1](https://huggingface.co/herimor/voxtream2.1), [2.5](https://huggingface.co/herimor/voxtream2.5) · [Blog post](https://herimor.github.io/voxtream2.5) · [Project page](https://herimor.github.io/voxtream2)
 - **VoXtream**: [Demo](https://huggingface.co/spaces/herimor/voxtream) · [Paper](https://arxiv.org/abs/2509.15969) · [Model](https://huggingface.co/herimor/voxtream) · [Project page](https://herimor.github.io/voxtream) · [Code](https://github.com/herimor/voxtream/tree/voxtream)
 
@@ -396,6 +396,13 @@ The model weights are released under the CC BY-NC 4.0 License due to constraints
 
 ## Citation
 ```
+@article{torgashov2026voxtream3,
+  author    = {Torgashov, Nikita and Henter, Gustav Eje and Skantze, Gabriel},
+  title     = {Vo{X}tream3: {E}fficient {S}treaming {M}ultilingual {TTS}},
+  journal   = {arXiv:2603.07804},
+  year      = {2026}
+}
+
 @article{torgashov2026voxtream2,
   author    = {Torgashov, Nikita and Henter, Gustav Eje and Skantze, Gabriel},
   title     = {Vo{X}tream2: Full-stream TTS with dynamic speaking rate control},
