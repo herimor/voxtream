@@ -399,7 +399,7 @@ The model weights are released under the CC BY-NC 4.0 License due to constraints
 @article{torgashov2026voxtream3,
   author    = {Torgashov, Nikita and Henter, Gustav Eje and Skantze, Gabriel},
   title     = {Vo{X}tream3: {E}fficient {S}treaming {M}ultilingual {TTS}},
-  journal   = {arXiv:2603.07804},
+  journal   = {arXiv:2612.07804},
   year      = {2026}
 }
 
