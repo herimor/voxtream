@@ -320,7 +320,7 @@ python -m voxtream.utils.export_model \
 
 ### Custom dataset
 
-To prepare a custom training dataset check [dataset](voxtream/utils/dataset/README.md) section.
+To prepare a custom training dataset check [dataset](voxtream/utils/dataset/README.md) section. Its part "Fine-tuning VoXtream3 on one language" takes the release to a dataset of one language: filtering, the training store and the training settings.
 
 ## Benchmark
 

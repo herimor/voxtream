@@ -597,7 +597,9 @@ def write_lists(stores: Path) -> List[Dict[str, Any]]:
         lines.append(
             {
                 "store": f"{path.parent.parent.name}/{path.parent.name}",
-                "source": SOURCE_BY_FOLDER[meta["source"]].name,
+                "source": getattr(
+                    SOURCE_BY_FOLDER.get(meta["source"]), "name", meta["source"]
+                ),
                 "lang": meta["lang"],
                 "entries": meta["num_entries"],
                 "hours": meta["hours"],
@@ -622,6 +624,19 @@ def write_lists(stores: Path) -> List[Dict[str, Any]]:
     return lines
 
 
+def load_vocab(path: Path, attributes: Optional[str] = None) -> PhonemeVocab:
+    """
+    The vocabulary of the stores: from the count files of `phoneme_stats.py`, or the
+    `phoneme_vocab.json` a model was trained with (fine-tuning a release).
+    """
+    with open(path, encoding="utf8") as f:
+        if "roots" in json.load(f):
+            return PhonemeVocab.load(path)
+    return PhonemeVocab.from_counts(
+        path, attributes=Path(attributes) if attributes else None
+    )
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -630,7 +645,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("-w", "--work", required=True, help="work root")
     parser.add_argument("-o", "--stores", required=True, help="where the stores go")
     parser.add_argument(
-        "-v", "--vocab-path", required=True, help="`valid_phoneme_vocab.json`"
+        "-v",
+        "--vocab-path",
+        required=True,
+        help="`valid_phoneme_vocab.json`, or the `phoneme_vocab.json` of a model "
+        "(then without --attributes-path)",
     )
     parser.add_argument(
         "--attributes-path",
@@ -682,11 +701,8 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     global PARTS, VOCAB, CFG, SILENCE
     raise_file_limit()  # the workers are forked: they have it too
-    PARTS = {part.key: part for part in find_parts(Path(args.datasets))}
-    VOCAB = PhonemeVocab.from_counts(
-        Path(args.vocab_path),
-        attributes=Path(args.attributes_path) if args.attributes_path else None,
-    )
+    PARTS = {part.key: part for part in find_parts(Path(args.datasets), args.sources)}
+    VOCAB = load_vocab(Path(args.vocab_path), args.attributes_path)
     CFG = Settings(args)
     stores.mkdir(parents=True, exist_ok=True)
     SILENCE = silence_codes(stores / "silence_codes.npy", args.codebooks)

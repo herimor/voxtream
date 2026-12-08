@@ -92,10 +92,15 @@ class Part:
 
 
 def find_parts(datasets: Path, sources: Optional[Sequence[str]] = None) -> List[Part]:
-    """The parts under `datasets`, of the sources named by their folder (all if None)."""
+    """
+    The parts under `datasets`, of the sources named by their folder (all if None). A
+    folder that is named and is not in `SOURCES` is a dataset of the user's own, without
+    speaker labels: its utterances are grouped by their speaker embeddings alone.
+    """
     datasets = Path(datasets)
+    own = [Source(n, n) for n in sources or [] if n not in SOURCE_BY_FOLDER]
     out: List[Part] = []
-    for source in SOURCES:
+    for source in [*SOURCES, *own]:
         if sources and source.folder not in sources:
             continue
         root = datasets / source.folder

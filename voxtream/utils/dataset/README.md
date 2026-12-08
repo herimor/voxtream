@@ -996,6 +996,82 @@ with the converted release, before any training: the semantic loss of the frames
 the prompt is 1.748 with the prompt read from embeddings and 1.761 with it read
 through the projection, the loss of the MoG step 0.685 and 0.720.
 
+### Fine-tuning VoXtream3 on one language
+
+For one of the languages of the model (`voxtream --list-languages`) and a dataset of
+your own, audio files with their transcripts. The steps are those of the sections
+above, on one folder.
+
+**1. Process the audio.** Write a protocol parquet with `path`, `lang` and `text`
+("Input") and run the pipeline ("Run") into `DATASETS/my-data/{lang}`:
+
+```bash
+D=/data/datasets; W=/data/work; STORES=/data/stores; L=de
+P=voxtream.utils.dataset.pipeline.utterance_pipeline
+python -m $P -m protocol.parquet -a /data/audio --audio-suffix .wav -o $D/my-data/$L \
+    --aligner-root /path/to/forced-aligners-bench --gpus 0
+python -m $P -m protocol.parquet -o $D/my-data/$L --merge
+```
+
+**2. Filter and build the store.** A folder named with `--sources` that is not one of
+the corpora above is taken as a dataset without speaker labels: its utterances are
+grouped into entries by their speaker embeddings.
+
+```bash
+M=voxtream.utils.dataset.multilingual
+for step in stats thresholds apply; do
+    python -m $M.transcript_filter $step -d $D -w $W --sources my-data
+done
+for step in durations score apply; do
+    python -m $M.multilingual_alignment_filter $step -d $D -w $W --sources my-data
+done
+python -m $M.multilingual_entries -d $D -w $W --sources my-data
+python -m $M.multilingual_stores -d $D -w $W -o $STORES --sources my-data \
+    -v $(hf download herimor/voxtream3 phoneme_vocab.json)
+python -m voxtream.utils.dataset.silence_tokens -d $STORES/my-data/$L
+```
+
+Both filters set their limits from the data they are given; `$W/transcript_filter.csv`
+and `$W/filter.csv` say what they dropped. The store is built with the vocabulary of
+the model (`-v`), so a phoneme the model does not have becomes the unknown token
+(`unknown_phonemes` of `$STORES/stores.csv`).
+
+**3. Train** from the weights of the release, with the store in place of the stores of
+`configs/train_multilingual.yaml`:
+
+```bash
+python voxtream/train.py --config-name train_multilingual \
+    dataset_base_dir=$STORES english_base_dir=null \
+    '~dataset.datasets' "+dataset.datasets={my_data: my-data/$L}" \
+    dataset.phoneme_vocab=my-data/$L/phoneme_vocab.json \
+    model_weight_path=$(hf download herimor/voxtream3 model.safetensors) \
+    lr=0.00005 max_epochs=20 batch_size=64 gpus=1 strategy=auto \
+    'freeze=[audio_embeddings,spk_emb_proj,dep_former,mog_head,mog_ar_head,mog_step_embedding,mog_prefix_proj,mog_temp_proj]'
+```
+
+These settings are a starting point: the commands were run end to end on a 3-hour set,
+but no fine-tuned model has been evaluated.
+
+- `freeze` keeps the acoustic side as loaded (audio embeddings, speaker projection,
+  depth transformer, MoG head), as the training of the release did: 286 M of the 456 M
+  parameters are trained.
+- `lr` is half the 1e-4 of the release. It rises from `initial_lr` over the first
+  `warmup_epochs` (one) of the `max_epochs` and falls linearly after that.
+- Count the length in steps: an epoch is `entries / (batch_size x GPUs)` steps, about
+  70 for 100 hours (4,500 entries) at batch 64. Set `max_epochs` for a few thousand
+  steps, keep the checkpoints (one an epoch, or `checkpoint_every_n_steps`) and choose
+  among them on sentences that are not in the data. Batch 64 was tested on an H200; 12
+  fits an RTX 3090.
+- Nothing holds the other languages in place: expect them, and cloning a voice across
+  languages, to get worse the longer the run.
+
+**4. Export** a checkpoint with `voxtream.utils.export_model` ("Inference with a
+trained model" in the README of the repository), giving it `config.json` and
+`phoneme_vocab.json` of the run folder.
+
+A language the model does not have needs more than this: a front end and an aligner
+in `voxtream/utils/text/languages.py`, and a new row of the language embedding.
+
 ### Phoneme vocabulary of many languages
 
 `phoneme_stats.py` counts the phonemes of every processed dataset and writes the

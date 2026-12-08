@@ -343,3 +343,20 @@ def test_the_dataset_opens_more_stores_than_a_shell_allows_files(built, monkeypa
     monkeypatch.setattr(aligned, "DatasetStore", no_files)
     with pytest.raises(RuntimeError, match="30 stores need about 454 open files"):
         aligned.AlignedDataset(**options)
+
+
+def test_the_vocabulary_of_a_model_is_read_as_it_was_saved(tmp_path):
+    counts = vocab_file(tmp_path)
+    vocab = PhonemeVocab.from_counts(counts)
+    vocab.save(tmp_path / "phoneme_vocab.json")
+    assert ms.load_vocab(tmp_path / "phoneme_vocab.json").roots == vocab.roots
+    assert ms.load_vocab(counts).roots == vocab.roots
+
+
+def test_a_folder_that_is_named_is_a_dataset_of_the_users_own(tmp_path):
+    part = tmp_path / "my-data" / "de"
+    part.mkdir(parents=True)
+    (part / "alignment.parquet").touch()
+    assert find_parts(tmp_path) == []
+    (found,) = find_parts(tmp_path, ["my-data"])
+    assert found.key == "my-data/de" and found.source.speaker is None
