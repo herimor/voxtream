@@ -20,6 +20,10 @@ set is not given with -dd); it reads the audio `run.py -d fleurs` wrote:
 
     python -m voxtream.utils.test.fleurs_cer -r /path/to/output/directory
 
+A language the model does not speak is read by a stand-in (`stand_ins.py`, the
+`stand_in` column of `summary_cer.csv`) and recognised as the language of the set; the
+summary also has the mean CER of the languages the model speaks itself.
+
 It writes, for each language directory, `cer_omniasr.csv` (the recognised text a file)
 and `cer_omniasr.txt`, and `summary_cer.csv` and `cer_omniasr.txt` for the set; a
 `summary.csv` of run.py gets a `cer` column. A language already recognised is scored
@@ -40,6 +44,7 @@ from voxtream.utils.test.fleurs import (
     read_fleurs,
 )
 from voxtream.utils.test.omni_text_norm import text_normalize
+from voxtream.utils.test.stand_ins import STAND_INS, is_native
 
 SCORE_NAME = "cer_omniasr"
 SCORE_COLUMNS = ["path", "cer", "errors", "characters", "text", "pred_text"]
@@ -215,11 +220,19 @@ def score_language(
 
 def set_summary(table: list[dict]) -> str:
     """The score of the set: the mean CER of its languages, the number of languages at
-    each threshold and the CER of all its characters together."""
+    each threshold and the CER of all its characters together; and the mean CER of the
+    languages the model speaks itself, those not read by a stand-in."""
     cers = [row["cer"] for row in table]
+    native = [row["cer"] for row in table if is_native(row["subset"])]
     lines = [
         f"Macro-average CER over {len(cers)} languages: {sum(cers) / len(cers):.2f}%"
     ]
+    if native and len(native) < len(cers):
+        lines.append(
+            f"Macro-average CER over the {len(native)} languages the model speaks "
+            f"itself: {sum(native) / len(native):.2f}% (the other {len(cers) - len(native)} "
+            "are read by a stand-in, stand_ins.py)"
+        )
     for threshold in THRESHOLDS:
         count = sum(cer <= threshold for cer in cers)
         lines.append(f"Languages with CER <= {threshold:g}%: {count}/{len(cers)}")
@@ -307,6 +320,8 @@ def main(
                 "language": rows[0]["language"],
                 "language_name": rows[0]["language_name"],
                 "asr_language": asr_languages[subset],
+                # the language that read the text, where the model does not speak it
+                "stand_in": STAND_INS.get(subset, ""),
                 **scores,
             }
         )

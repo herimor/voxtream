@@ -62,7 +62,7 @@ Every setting of a model is in its generator config (`voxtream/config.py` docume
 
 ## Usage
 
-* Prompt audio: 3-15 seconds of the target voice, in any language. Up to 20 seconds is used; longer audio is trimmed.
+* Prompt audio: 3-15 seconds of the target voice, in any language. Up to 30 seconds is used; longer audio is trimmed.
 * Text: what the model says. A text longer than `max_phone_tokens` phonemes (generator config) is trimmed.
 * Language: the language of the text; English by default.
 * Speaking rate (optional): the target rate in syllables per second.

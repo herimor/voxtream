@@ -23,8 +23,14 @@ from voxtream.utils.test.asr import (
 )
 from voxtream.utils.test.cv3_scores import direction_summary, dnsmos, spk_sim_eres2net
 from voxtream.utils.test.fleurs import prepare_fleurs, read_fleurs
+from voxtream.utils.test.higgs import (
+    DEFAULT_DIR as HIGGS_DEFAULT_DIR,
+    prepare_higgs,
+    read_higgs,
+)
 from voxtream.utils.test.long_form import main as long_form
 from voxtream.utils.test.spk_sim import main as spk_sim
+from voxtream.utils.test.stand_ins import STAND_INS, with_stand_ins
 from voxtream.utils.test.utmos import main as utmos
 
 
@@ -245,11 +251,35 @@ def load_fleurs_test(dataset_dir: Path = None, languages: list[str] = None):
     return dataset_dir, pd.DataFrame(read_fleurs(dataset_dir, languages)), "wav"
 
 
+def load_higgs_test(dataset_dir: Path = None, languages: list[str] = None):
+    """
+    Higgs-Multilingual-Eval (`higgs.py`): 110 languages, 100 texts in each with a
+    reference recording of the language. Downloaded and written out in the layout of
+    the benchmark when the directory does not hold it yet.
+
+    Returns:
+        the protocol with a text a row: `path` is `<code of the set>/<id>`, `language`
+        the code of the data plan and `subset` the code of the set (`zh`, `no`)
+    """
+    dataset_dir = prepare_higgs(dataset_dir or HIGGS_DEFAULT_DIR)
+    protocol = pd.DataFrame(read_higgs(dataset_dir, languages))
+    # the extension of the recordings, as the jsonl names them
+    prompt_ext = (
+        Path(protocol.file_name.iloc[0]).suffix.lstrip(".") if len(protocol) else "wav"
+    )
+
+    return dataset_dir, protocol, prompt_ext
+
+
 # the datasets made of subsets, each with a language and scores of its own
-SUBSET_DATASETS = ("minimax", "cv3-eval", "fleurs")
-# the sets whose error rate is not scored here: the recogniser of the FLEURS protocol,
-# Omnilingual ASR, needs an environment of its own (`fleurs_cer.py`)
-EXTERNAL_ASR_DATASETS = ("fleurs",)
+SUBSET_DATASETS = ("minimax", "cv3-eval", "fleurs", "higgs")
+# the sets whose error rate is not scored here: the recogniser of their protocols,
+# Omnilingual ASR, needs an environment of its own (`fleurs_cer.py`, `higgs_score.py`)
+EXTERNAL_ASR_DATASETS = ("fleurs", "higgs")
+# the sets whose scorer reads WAV and nothing else
+WAV_DATASETS = ("higgs",)
+# the sets whose languages the model does not speak are read by stand-ins (stand_ins.py)
+STAND_IN_DATASETS = ("higgs", "fleurs")
 
 
 def subset_asr(language: str, asr_model_name: str = None) -> str:
@@ -359,6 +389,12 @@ def score_subsets(
             f"python -m voxtream.utils.test.fleurs_cer -r {output_dir} "
             f"-dd {dataset_dir}"
         )
+    if dataset == "higgs":
+        print(
+            "WER/CER and SIM of the benchmark (its own scorer, in its own environment): "
+            f"python -m voxtream.utils.test.higgs_score -r {output_dir} "
+            f"-dd {dataset_dir} --higgs-repo /path/to/Higgs-Multilingual-Eval"
+        )
 
 
 def read_librispeech_transcripts(split_dir: Path, paths) -> list[str]:
@@ -427,6 +463,9 @@ def main(
     text length) and scores nothing; the parts run on n processes, the scoring after.
     """
     set_seed()
+    if dataset in WAV_DATASETS and file_ext != "wav":
+        print(f"{dataset}: its scorer reads WAV, the audio is written as wav")
+        file_ext = "wav"
     spk_sim_model = spk_sim_model or DATASET_SPK_SIM.get(dataset, DEFAULT_SPK_SIM)
     if spk_sim_model == "eres2net" and dataset != "cv3-eval":
         raise ValueError("eres2net is the speaker model of cv3-eval only")
@@ -454,6 +493,11 @@ def main(
             dataset_dir, protocol, prompt_ext = load_fleurs_test(
                 dataset_dir, picked or None
             )
+        elif dataset == "higgs":
+            picked = (languages or []) + (subsets or [])
+            dataset_dir, protocol, prompt_ext = load_higgs_test(
+                dataset_dir, picked or None
+            )
         else:
             dataset_dir, protocol, prompt_ext = load_cv3_eval_test(
                 dataset_dir, subsets, languages
@@ -462,7 +506,8 @@ def main(
             raise ValueError(f"no text of {dataset} is left with -l {language}")
         if dataset in EXTERNAL_ASR_DATASETS:
             if asr_model_name is not None:
-                raise ValueError(f"{dataset} is scored with fleurs_cer.py, not -asr")
+                scorer = "higgs_score.py" if dataset == "higgs" else "fleurs_cer.py"
+                raise ValueError(f"{dataset} is scored with {scorer}, not -asr")
         else:
             for code in protocol.language.unique():
                 require_packages(subset_asr(code, asr_model_name), code)
@@ -492,6 +537,26 @@ def main(
         dataset_dir, protocol, prompt_ext = load_librispeech_long_test(dataset_dir)
     elif dataset in SUBSET_DATASETS:
         spoken = speech_generator.languages or ["en"]
+        if dataset in STAND_IN_DATASETS:
+            # a language the model does not speak is read by the closest one it does
+            protocol = pd.DataFrame(with_stand_ins(protocol.to_dict("records"), spoken))
+            pairs = protocol[
+                protocol.subset.isin(list(STAND_INS))
+                & (protocol.subset != protocol.language)
+            ]
+            pairs = pairs.groupby("subset").language.first()
+            unspoken = sorted(
+                f"{lang} ({by})"
+                for lang, by in STAND_INS.items()
+                if lang in set(protocol.subset) and by not in spoken
+            )
+            if unspoken:
+                print(f"Stand-in not spoken by the model: {', '.join(unspoken)}")
+            if len(pairs):
+                print(
+                    "Read by a stand-in: "
+                    + ", ".join(f"{lang} as {by}" for lang, by in pairs.items())
+                )
         missing = sorted(set(protocol.language) - set(spoken))
         if missing:
             print(f"Not spoken by the model, left out: {', '.join(missing)}")
@@ -613,6 +678,7 @@ if __name__ == "__main__":
             "minimax",
             "cv3-eval",
             "fleurs",
+            "higgs",
             "ls-pc",
             "librispeech-long",
         ],
@@ -662,7 +728,7 @@ if __name__ == "__main__":
         type=str,
         help="Language of the texts, for a multilingual model (default: cmn for "
         "seedtts-zh and seedtts-hard, else the language the model speaks by "
-        "default). For minimax, cv3-eval and fleurs: the languages to test, "
+        "default). For minimax, cv3-eval, fleurs and higgs: the languages to test, "
         "comma-separated (default: all the model speaks)",
         default=None,
     )
@@ -675,7 +741,11 @@ if __name__ == "__main__":
         default=None,
     )
     parser.add_argument(
-        "-e", "--file-ext", type=str, help="Audio file extension", default="flac"
+        "-e",
+        "--file-ext",
+        type=str,
+        help="Audio file extension (higgs: always wav)",
+        default="flac",
     )
     parser.add_argument(
         "-pe",

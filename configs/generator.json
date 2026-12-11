@@ -23,7 +23,7 @@
     "spk_enc_model_name": "b3",
     "spk_enc_train_type": "lm",
     "spk_enc_dataset": "vb2+vox2+cnc2_v0",
-    "max_prompt_sec": 20,
+    "max_prompt_sec": 30,
     "min_prompt_sec": 1,
     "cache_prompt": false,
     "enhance_prompt": false,

@@ -65,7 +65,7 @@ For a multilingual model: the multilingual benchmark of [OmniVoice](https://arxi
 python run.py -d fleurs -o /path/to/output/directory -c /path/to/generator/config.json
 ```
 
-`-l de,ar,cmn` tests a part of it (by the codes of the data plan or of the set: `arb`, `zh`, `npi` and `ory` are `ar`, `cmn`, `ne` and `or`); a language the model does not speak is left out. The audio goes to a directory a language, named by the code of the set, and the harness scores the UTMOS and the SIM-o (WavLM-ECAPA, as the paper) into `summary.csv`.
+`-l de,ar,cmn` tests a part of it (by the codes of the data plan or of the set: `arb`, `zh`, `npi` and `ory` are `ar`, `cmn`, `ne` and `or`). VoXtream3 speaks 72 of the 102 languages; 29 of the others are read by the closest language it speaks, as for Higgs-Multilingual-Eval below (`stand_ins.py`): Javanese and Filipino as Indonesian, Khmer and Burmese romanised and read as Malay, and so on. Lao is left out: its closest language, Thai, is recognised in Thai letters, which a CER against the Lao script does not score. The audio goes to a directory a language, named by the code of the set, and the harness scores the UTMOS and the SIM-o (WavLM-ECAPA, as the paper) into `summary.csv`.
 
 The error rate of the protocol is the character error rate of every language with Omnilingual ASR (`omniASR_LLM_Unlimited_7B_v2`, told the language) after the text normalisation of Omnilingual ASR, averaged over the languages. Omnilingual ASR pins packages the TTS model cannot use, so it is scored in an environment of its own:
 
@@ -74,12 +74,38 @@ conda create -n omniasr python=3.12 && conda activate omniasr
 conda install -c conda-forge libsndfile==1.0.31
 # 0.2.0 has the v2 models; its `Requires-Python <=3.12` shuts out 3.12.x, hence the flag.
 # torchaudio of the torch it installs; pyarrow 20, which still takes the numpy 1 of fairseq2
-pip install --ignore-requires-python "omnilingual-asr==0.2.0" jiwer huggingface_hub \
+pip install --ignore-requires-python "omnilingual-asr==0.2.0" jiwer huggingface_hub "unidecode==1.4.0" \
     "torchaudio==2.8.0" "pyarrow==20.0.0"
 python -m voxtream.utils.test.fleurs_cer -r /path/to/output/directory --device cuda:0
 ```
 
-It writes `cer_omniasr.csv` and `cer_omniasr.txt` into the directory of every language, `summary_cer.csv` and `cer_omniasr.txt` (the macro-average CER and the languages at a CER of 5%, 10% and 20% or below) into the output directory, and a `cer` column into `summary.csv`. Urdu and Greek are recognised in their own script (`urd_Arab`, `ell_Grek`). The scorer of OmniVoice tells the recogniser romanised Urdu (`urd_Latn`) and Cypriot Greek (`ell_Grek_cypr1249`), hence the 80% ground-truth CER of Urdu in the paper; `--protocol-languages` does as it does, for numbers comparable with the paper in those two languages. A batch the recogniser fails on (it takes 40 s of audio at most) is recognised a file at a time and a file that still fails counts as recognised empty, where the scorer of OmniVoice leaves out the batch.
+It writes `cer_omniasr.csv` and `cer_omniasr.txt` into the directory of every language, `summary_cer.csv` (with the stand-in of a language in `stand_in`) and `cer_omniasr.txt` (the macro-average CER over all languages and over those the model speaks itself, and the languages at a CER of 5%, 10% and 20% or below) into the output directory, and a `cer` column into `summary.csv`. Urdu and Greek are recognised in their own script (`urd_Arab`, `ell_Grek`). The scorer of OmniVoice tells the recogniser romanised Urdu (`urd_Latn`) and Cypriot Greek (`ell_Grek_cypr1249`), hence the 80% ground-truth CER of Urdu in the paper; `--protocol-languages` does as it does, for numbers comparable with the paper in those two languages. A batch the recogniser fails on (it takes 40 s of audio at most) is recognised a file at a time and a file that still fails counts as recognised empty, where the scorer of OmniVoice leaves out the batch.
+
+### Higgs-Multilingual-Eval
+
+For a multilingual model: the zero-shot voice-cloning benchmark of [Boson AI](https://github.com/boson-ai/Higgs-Multilingual-Eval), 110 languages with 100 samples in each, every sample a reference recording of the language (16 kHz, 4-30 s) and a target text without digits. The set is the Hugging Face dataset `bosonai/Higgs-Multilingual-Eval` (pinned to the revision of `higgs.py`); on first use it is downloaded and written out in the layout of the benchmark (`<lang>.jsonl` and `<lang>/waveform/`) into `-dd`, or into `~/.cache/higgs-multilingual-eval`. `-dd` can also be the `data/` directory that `prepare_inputs.py` of the benchmark writes.
+
+```bash
+python run.py -d higgs -dd /path/to/higgs-multilingual-eval -o /path/to/output/directory -c /path/to/generator/config.json
+```
+
+`-l de,zh,cmn` tests a part of it (by the codes of the benchmark or of the data plan: `zh` and `no` are `cmn` and `nb`). VoXtream3 speaks 75 of the 110 languages. The leaderboard runs every model on all 110 and scores what it says, so a language VoXtream3 does not speak is read by the closest one it does (`STAND_INS` of `stand_ins.py`: Galician as Portuguese, Luxembourgish as German, Somali and Hausa as Oromo, the Bantu languages as Swahili, Esperanto as Croatian, Sorani and Pashto as Persian, Tajik and Meadow Mari as Tatar, and so on), with the letters the stand-in has no reading for written as its own (`STAND_IN_LETTERS`: Sorani ە as the Persian fatha, Tajik ҷ as Tatar җ, the tones of Igbo and Yoruba dropped). Only the text the model reads is rewritten; the scorer compares with the text of the set. Khmer and Burmese, whose scripts no language of the model reads, are written in Latin letters by [uroman](https://github.com/isi-nlp/uroman) and read as Malay. The audio is written as `<output directory>/<lang>/<id>.wav`, the layout the scorer of the benchmark reads (always WAV, whatever `-e` says), and the harness scores UTMOS and WavLM-ECAPA SIM into `summary.csv`. `--shard i/n` splits the generation over processes, as for the other sets.
+
+WER/CER and SIM are scored by the `score.py` of the benchmark itself, unchanged (Omnilingual ASR `omniASR_LLM_7B_v2` told the language, its normalisation extended by the benchmark, CER for `am ja km ko my th yue zh` and WER elsewhere, each sample capped at 100%; SIM with the WavLM-Large UniSpeech finetune, which is `wavlm-large/wavlm_large_finetune.pth` of this repository). It wants Python 3.10 or 3.11 and pins `jiwer` and `unidecode`, so it runs in an environment of its own, with a clone of the benchmark at the commit `higgs_score.py` names:
+
+```bash
+git clone https://github.com/boson-ai/Higgs-Multilingual-Eval /path/to/Higgs-Multilingual-Eval
+git -C /path/to/Higgs-Multilingual-Eval checkout b1cefaf353fa
+conda create -n higgs-eval -c conda-forge python=3.11 libsndfile==1.0.31 && conda activate higgs-eval
+pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+pip install -r /path/to/Higgs-Multilingual-Eval/requirements.txt pyyaml
+# `datasets` brings a pyarrow that wants numpy 2; fairseq2 pins numpy 1
+pip install "pyarrow==20.0.0"
+python -m voxtream.utils.test.higgs_score -r /path/to/output/directory -dd /path/to/higgs-multilingual-eval \
+    --higgs-repo /path/to/Higgs-Multilingual-Eval --device cuda:0
+```
+
+The recogniser (about 31 GB) is downloaded into the fairseq2 cache on first use and takes about 17 GB of GPU memory in bf16. It takes 2 clips at a time (`--batch-size`). The results go to `higgs_results/` of the output directory: what the scorer of the benchmark writes (`per_sample.jsonl`, `per_language.csv`, `summary.json` with the means over the languages scored, by tier) and two more files. The leaderboard counts a request a model refuses or fails as 100% error: `summary_110.json` has the means over the 110 languages with a language not scored at 100% WER/CER, the number to compare with the leaderboard of its README, and over the 75 languages the model speaks itself (`native`). `leaderboard.csv` has every model of the leaderboard of the clone next to this one, averaged over all 110 (and by tier), over the 75, and over the languages scored here. Score all the languages in one call: the scorer of the benchmark writes `per_language.csv` anew with the languages it is given. A language recognised before is read from `higgs_results/transcripts/` (`--overwrite` recognises it again; do so after generating its audio again).
 
 ### CV3-Eval
 

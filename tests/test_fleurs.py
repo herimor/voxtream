@@ -202,9 +202,9 @@ def test_the_errors_are_counted_against_the_characters_of_the_text():
 
 def test_the_score_of_the_set_is_the_mean_of_its_languages():
     table = [
-        {"cer": 2.0, "errors": 2, "characters": 100},
-        {"cer": 8.0, "errors": 80, "characters": 1000},
-        {"cer": 30.0, "errors": 30, "characters": 100},
+        {"subset": "de", "cer": 2.0, "errors": 2, "characters": 100},
+        {"subset": "fr", "cer": 8.0, "errors": 80, "characters": 1000},
+        {"subset": "ja", "cer": 30.0, "errors": 30, "characters": 100},
     ]
 
     summary = set_summary(table)
@@ -214,6 +214,25 @@ def test_the_score_of_the_set_is_the_mean_of_its_languages():
     assert "Languages with CER <= 10%: 2/3" in summary
     assert "Languages with CER <= 20%: 2/3" in summary
     assert "Overall CER: 9.33%" in summary
+    # every language is spoken by the model itself: no second average
+    assert "speaks itself" not in summary
+
+
+def test_the_summary_also_averages_the_languages_the_model_speaks_itself():
+    table = [
+        {"subset": "de", "cer": 2.0, "errors": 2, "characters": 100},
+        {"subset": "fr", "cer": 4.0, "errors": 4, "characters": 100},
+        # Javanese is read by Indonesian (stand_ins.py)
+        {"subset": "jv", "cer": 30.0, "errors": 30, "characters": 100},
+    ]
+
+    summary = set_summary(table)
+
+    assert "Macro-average CER over 3 languages: 12.00%" in summary
+    assert (
+        "Macro-average CER over the 2 languages the model speaks itself: 3.00% "
+        "(the other 1 are read by a stand-in, stand_ins.py)"
+    ) in summary
 
 
 def test_a_failed_batch_is_recognised_a_file_at_a_time():
